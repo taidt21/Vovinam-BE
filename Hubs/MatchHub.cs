@@ -448,7 +448,9 @@ public class MatchHub : Hub
         // Đọc cửa sổ đồng thuận hiện hành từ Thiết lập giải mỗi lần bấm —
         // để BTC đổi giữa chừng giải là có hiệu lực ngay từ pha kế tiếp,
         // không cần restart hay đợi cache nào hết hạn.
-        var tournament = await _db.Tournaments.FirstOrDefaultAsync();
+        var tournament = await _db.Tournaments
+            .OrderBy(t => t.Id)
+            .FirstOrDefaultAsync();
         var cuaSoGiay = tournament?.CuaSoDongThuanGiay ?? 1.5;
 
         var result = _store.RegisterPressAndCheckConsensus(courtId, mau, diem, giamDinhId, luc, cuaSoGiay);

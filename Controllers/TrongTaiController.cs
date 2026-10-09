@@ -58,7 +58,9 @@ public class TrongTaiController : ControllerBase
         var courtId = dto.CourtId;
         if (string.IsNullOrEmpty(courtId))
         {
-            var tournament = await _db.Tournaments.FirstOrDefaultAsync();
+            var tournament = await _db.Tournaments
+                .OrderBy(t => t.Id)
+                .FirstOrDefaultAsync();
             var soSan = Math.Max(1, tournament?.SoSan ?? 1);
             var soLuongHienCo = await _db.TrongTais.CountAsync();
             courtId = $"c{(soLuongHienCo % soSan) + 1}";

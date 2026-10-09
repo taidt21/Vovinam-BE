@@ -69,7 +69,9 @@ public class TournamentController : ControllerBase
 
     private async Task<Tournament> GetOrCreateSingleton()
     {
-        var existing = await _db.Tournaments.FirstOrDefaultAsync();
+        var existing = await _db.Tournaments
+            .OrderBy(t => t.Id)
+            .FirstOrDefaultAsync();
         if (existing != null) return existing;
 
         var created = new Tournament { Id = Guid.NewGuid(), Ten = "", SoSan = 1 };
