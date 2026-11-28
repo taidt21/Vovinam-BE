@@ -69,14 +69,20 @@ public class TournamentController : ControllerBase
 
     private async Task<Tournament> GetOrCreateSingleton()
     {
-        var existing = await _db.Tournaments
-            .OrderBy(t => t.Id)
-            .FirstOrDefaultAsync();
+        var tournaments = _db.Tournaments.OrderBy(t => t.Id);
+        var existing = await tournaments.FirstOrDefaultAsync();
+        if (existing != null) return existing;
+
+        // SQLite lấy khóa ghi khi mở transaction. Kiểm tra lại sau khóa
+        // vì một yêu cầu khác có thể vừa tạo giải trong khi ta chờ.
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        existing = await tournaments.FirstOrDefaultAsync();
         if (existing != null) return existing;
 
         var created = new Tournament { Id = Guid.NewGuid(), Ten = "", SoSan = 1 };
         _db.Tournaments.Add(created);
         await _db.SaveChangesAsync();
+        await transaction.CommitAsync();
         return created;
     }
 }

@@ -1,5 +1,7 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
+using VovinamApi.Hubs;
 using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
@@ -12,10 +14,12 @@ namespace VovinamApi.Controllers;
 public class PerformanceOrdersController : ControllerBase
 {
     private readonly ApplicationDbContext _db;
+    private readonly IHubContext<MatchHub> _hub;
 
-    public PerformanceOrdersController(ApplicationDbContext db)
+    public PerformanceOrdersController(IHubContext<MatchHub> hub, ApplicationDbContext db)
     {
         _db = db;
+        _hub = hub;
     }
 
     [HttpGet]
@@ -42,6 +46,7 @@ public class PerformanceOrdersController : ControllerBase
         _db.PerformanceOrders.AddRange(created);
 
         await _db.SaveChangesAsync();
+        await _hub.Clients.All.SendAsync("PerformanceOrdersChanged");
         return Ok(created.Select(ToDto));
     }
 

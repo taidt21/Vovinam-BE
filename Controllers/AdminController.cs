@@ -1,5 +1,7 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
+using VovinamApi.Hubs;
 using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 
@@ -32,7 +34,7 @@ public class AdminController : ControllerBase
     // tự xoá dưới đây không bắt buộc phải đúng theo FK — vẫn xếp "chi
     // tiết trước, gốc sau" cho rõ ràng.
     [HttpDelete("reset-all")]
-    public async Task<IActionResult> ResetAll()
+    public async Task<IActionResult> ResetAll([FromServices] IHubContext<MatchHub> hub)
     {
         await using var tx = await _db.Database.BeginTransactionAsync();
 
@@ -53,6 +55,7 @@ public class AdminController : ControllerBase
         await _db.Tournaments.ExecuteDeleteAsync();
 
         await tx.CommitAsync();
+        await hub.Clients.All.SendAsync("TournamentReset");
 
         ClearUploadsDirectory();
 

@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
+using VovinamApi.Hubs;
 using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
@@ -13,9 +15,12 @@ public class EventsController : ControllerBase
 {
     private readonly ApplicationDbContext _db;
 
-    public EventsController(ApplicationDbContext db)
+    private readonly IHubContext<MatchHub> _hub;
+
+    public EventsController(ApplicationDbContext db, IHubContext<MatchHub> hub)
     {
         _db = db;
+        _hub = hub;
     }
 
     [HttpGet]
@@ -44,6 +49,7 @@ public class EventsController : ControllerBase
         };
         _db.Events.Add(ev);
         await _db.SaveChangesAsync();
+        await _hub.Clients.All.SendAsync("EventsChanged");
         return CreatedAtAction(nameof(GetAll), ToDto(ev));
     }
     [Authorize(Roles = "Admin")]
@@ -65,6 +71,7 @@ public class EventsController : ControllerBase
         ev.HangCan = dto.HangCan;
         ev.ThoiGianBaiGiay = dto.ThoiGianBaiGiay;
         await _db.SaveChangesAsync();
+        await _hub.Clients.All.SendAsync("EventsChanged");
         return NoContent();
     }
     [Authorize(Roles = "Admin")]
@@ -82,6 +89,8 @@ public class EventsController : ControllerBase
 
         _db.Events.Remove(ev);
         await _db.SaveChangesAsync();
+        await _hub.Clients.All.SendAsync("EventsChanged");
+        await _hub.Clients.All.SendAsync("AthletesChanged");
         return NoContent();
     }
 

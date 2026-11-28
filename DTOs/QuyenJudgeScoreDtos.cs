@@ -17,6 +17,8 @@ public class QuyenJudgeScoreDto
 
 public class QuyenJudgeScoreUpsertDto
 {
+    public string? CourtId { get; set; }
+    public long? ReplayOf { get; set; }
     public Guid EventId { get; set; }
     public Guid? AthleteId { get; set; }
     public Guid? TeamId { get; set; }

@@ -1,5 +1,7 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
+using VovinamApi.Hubs;
 using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
@@ -13,11 +15,13 @@ namespace VovinamApi.Controllers;
 public class DashboardAthletesController : ControllerBase
 {
     private readonly ApplicationDbContext _db;
+    private readonly IHubContext<MatchHub> _hub;
     private readonly AthleteImageService _athleteImages;
 
-    public DashboardAthletesController(ApplicationDbContext db, AthleteImageService athleteImages)
+    public DashboardAthletesController(IHubContext<MatchHub> hub, ApplicationDbContext db, AthleteImageService athleteImages)
     {
         _db = db;
+        _hub = hub;
         _athleteImages = athleteImages;
     }
 
@@ -66,6 +70,7 @@ public class DashboardAthletesController : ControllerBase
             throw;
         }
 
+        await _hub.Clients.All.SendAsync("AthletesChanged");
         return CreatedAtAction(nameof(GetAll), new DashboardAthleteDto
         {
             Id = athlete.Id,
@@ -147,6 +152,7 @@ public class DashboardAthletesController : ControllerBase
             _athleteImages.DeleteLocalFile(oldImage);
         }
 
+        await _hub.Clients.All.SendAsync("AthletesChanged");
         return NoContent();
     }
     [Authorize(Roles = "Admin")]
@@ -166,6 +172,7 @@ public class DashboardAthletesController : ControllerBase
         _db.Athletes.Remove(athlete);
         await _db.SaveChangesAsync();
         _athleteImages.DeleteLocalFile(imageToDelete);
+        await _hub.Clients.All.SendAsync("AthletesChanged");
         return NoContent();
     }
 

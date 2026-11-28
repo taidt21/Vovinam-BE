@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
+using VovinamApi.Hubs;
 using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
@@ -13,13 +15,15 @@ public class RegistrationImportController : ControllerBase
 
     [Authorize(Roles="Admin")]
     [HttpPost("registration")]
-    public async Task<IActionResult> Import(IFormFile file)
+    public async Task<IActionResult> Import(IFormFile file, [FromServices] IHubContext<MatchHub> hub)
     {
         if (file == null || file.Length == 0) return BadRequest("Thiếu file Excel");
         try
         {
             await using var stream = file.OpenReadStream();
-            return Ok(await _service.ImportAsync(stream));
+            var result = await _service.ImportAsync(stream);
+            await Task.WhenAll(hub.Clients.All.SendAsync("AthletesChanged"), hub.Clients.All.SendAsync("TeamsChanged"));
+            return Ok(result);
         }
         catch (InvalidDataException ex)
         {

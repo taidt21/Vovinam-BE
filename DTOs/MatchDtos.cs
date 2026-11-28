@@ -27,6 +27,8 @@ public class MatchUpdateDto
     public Guid? NguoiThangId { get; set; }
     public string? CourtId { get; set; }
 }
+public record FinishMatchDto(Guid NguoiThangId, string LyDoKetThuc, string? CourtId);
+
 public class MatchUpsertDto
 {
     public Guid Id { get; set; } // sinh sẵn ở frontend lúc bốc thăm, giữ nguyên để nextMatchId trỏ đúng

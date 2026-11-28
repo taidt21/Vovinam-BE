@@ -1,5 +1,7 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
+using VovinamApi.Hubs;
 using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
@@ -15,10 +17,12 @@ namespace VovinamApi.Controllers;
 public class DashboardTeamsController : ControllerBase
 {
     private readonly ApplicationDbContext _db;
+    private readonly IHubContext<MatchHub> _hub;
 
-    public DashboardTeamsController(ApplicationDbContext db)
+    public DashboardTeamsController(IHubContext<MatchHub> hub, ApplicationDbContext db)
     {
         _db = db;
+        _hub = hub;
     }
 
     [HttpGet]
@@ -46,6 +50,7 @@ public class DashboardTeamsController : ControllerBase
         var team = new Team { Id = Guid.NewGuid(), Ten = ten };
         _db.Teams.Add(team);
         await _db.SaveChangesAsync();
+        await _hub.Clients.All.SendAsync("TeamsChanged");
         return Ok(new TeamDto { Id = team.Id, Ten = team.Ten, SoVdv = 0 });
     }
     [Authorize(Roles = "Admin")]
@@ -61,6 +66,7 @@ public class DashboardTeamsController : ControllerBase
 
         team.Ten = ten;
         await _db.SaveChangesAsync();
+        await _hub.Clients.All.SendAsync("TeamsChanged");
         return NoContent();
     }
     [Authorize(Roles = "Admin")]
@@ -82,6 +88,7 @@ public class DashboardTeamsController : ControllerBase
 
         _db.Teams.Remove(team);
         await _db.SaveChangesAsync();
+        await _hub.Clients.All.SendAsync("TeamsChanged");
         return NoContent();
     }
 }

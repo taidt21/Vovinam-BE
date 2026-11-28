@@ -107,6 +107,11 @@ public class MatchHub : Hub
     {
         await Groups.AddToGroupAsync(Context.ConnectionId, GroupName(courtId));
 
+        await _store.WithCourtLockAsync(courtId, () => SendCourtSnapshot(courtId));
+    }
+
+    private async Task SendCourtSnapshot(string courtId)
+    {
         // Chưa có gì sống trong RAM cho sân này — kiểm tra xem có đúng 1
         // trận đang "dang_thi" tại sân này trong DB không, và nếu có bản
         // lưu snapshot của đúng trận đó thì tự khôi phục thẳng vào RAM
@@ -516,5 +521,5 @@ public class MatchHub : Hub
         await Clients.OthersInGroup(GroupName(courtId)).SendAsync("RefereeScoreRemoved", courtId, giamDinhId);
     }
 
-    private static string GroupName(string courtId) => $"court-{courtId}";
+    internal static string GroupName(string courtId) => $"court-{courtId}";
 }

@@ -59,12 +59,87 @@ public class MatchesController : ControllerBase
         await _hub.Clients.All.SendAsync("MatchesChanged");
         return NoContent();
     }
+    [Authorize(Roles = "Admin,BanThuKy")]
+    [HttpPut("{id:guid}/finish")]
+    public async Task<ActionResult<MatchDto>> Finish(Guid id, FinishMatchDto dto)
+    {
+        if (dto.NguoiThangId == Guid.Empty || string.IsNullOrWhiteSpace(dto.LyDoKetThuc))
+            return BadRequest("Cần chọn VĐV thắng và lý do kết thúc.");
+
+        // Lấy khóa ghi SQLite trước khi đọc cả hai trận, kể cả khi hai sân
+        // chốt hai trận khác nhau cùng đưa người thắng vào một trận kế tiếp.
+        await using var tx = await _db.Database.BeginTransactionAsync();
+        var match = await _db.Matches.FindAsync(id);
+        if (match is null) return NotFound();
+
+        if (match.TrangThai == "da_hoan_thanh")
+        {
+            if (match.NguoiThangId == dto.NguoiThangId && match.LyDoKetThuc == dto.LyDoKetThuc)
+                return Ok(ToDto(match));
+            return Conflict("Trận đã được chốt với kết quả khác. Hãy kiểm tra lại.");
+        }
+
+        if (match.CourtId != dto.CourtId)
+            return Conflict("Trận đã đổi sân. Hãy kiểm tra lại trước khi chốt.");
+        if (dto.NguoiThangId != match.AthleteRedId && dto.NguoiThangId != match.AthleteBlueId)
+            return Conflict("VĐV đã chọn không thuộc trận hiện tại.");
+
+        if (match.NextMatchId is Guid nextId)
+        {
+            var next = await _db.Matches.FindAsync(nextId);
+            if (next is null || next.Id == id || next.EventId != match.EventId
+                || match.NextMatchSlot is not ("do" or "xanh"))
+                return Conflict("Liên kết sang vòng kế tiếp không hợp lệ.");
+
+            var isRed = match.NextMatchSlot == "do";
+            var slot = isRed ? next.AthleteRedId : next.AthleteBlueId;
+            if (slot != dto.NguoiThangId)
+            {
+                if (slot.HasValue || next.TrangThai != "cho_thi")
+                    return Conflict("Ô thi đấu vòng kế tiếp đã thay đổi. Hãy kiểm tra sơ đồ.");
+                if (isRed) next.AthleteRedId = dto.NguoiThangId;
+                else next.AthleteBlueId = dto.NguoiThangId;
+            }
+        }
+
+        match.TrangThai = "da_hoan_thanh";
+        match.NguoiThangId = dto.NguoiThangId;
+        match.LyDoKetThuc = dto.LyDoKetThuc;
+        match.CourtId = null;
+        await _db.SaveChangesAsync();
+        await tx.CommitAsync();
+        await _hub.Clients.All.SendAsync("MatchesChanged");
+        return Ok(ToDto(match));
+    }
+
     // Thay TOÀN BỘ trận của 1 nội dung = bốc thăm — chỉ Admin (khớp đúng
     // nút "Bốc thăm" chỉ hiện cho Admin ở giao diện).
     [Authorize(Roles = "Admin")]
     [HttpPut("by-event/{eventId}")]
     public async Task<ActionResult<List<MatchDto>>> ReplaceForEvent(Guid eventId, List<MatchUpsertDto> matches)
     {
+        // Kiểm tra liên kết trước khi thay kết quả bốc thăm hiện có.
+        var nextById = new Dictionary<Guid, Guid?>();
+        foreach (var match in matches)
+            if (!nextById.TryAdd(match.Id, match.NextMatchId))
+                return BadRequest("Sơ đồ có mã trận trùng nhau.");
+
+        var checkedIds = new HashSet<Guid>();
+        foreach (var match in matches)
+        {
+            if (checkedIds.Contains(match.Id)) continue;
+            var path = new HashSet<Guid>();
+            Guid? next = match.Id;
+            while (next is Guid id && !checkedIds.Contains(id))
+            {
+                if (!path.Add(id))
+                    return BadRequest("Sơ đồ có liên kết vòng.");
+                if (!nextById.TryGetValue(id, out next))
+                    return BadRequest("Không tìm thấy trận tiếp theo trong nội dung này.");
+            }
+            checkedIds.UnionWith(path);
+        }
+
         var old = await _db.Matches.Where(m => m.EventId == eventId).ToListAsync();
         _db.Matches.RemoveRange(old);
 
