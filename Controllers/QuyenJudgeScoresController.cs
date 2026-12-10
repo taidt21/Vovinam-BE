@@ -23,16 +23,34 @@ public class QuyenJudgeScoresController : ControllerBase
         _hub = hub;
     }
 
+    [Authorize(Roles = "Admin,BanThuKy")]
     [HttpGet]
     public async Task<ActionResult<List<QuyenJudgeScoreDto>>> GetAll()
     {
         var scores = await _db.QuyenJudgeScores.AsNoTracking().ToListAsync();
+        return Ok(LatestScores(scores));
+    }
+
+    [HttpGet("locked-results")]
+    public async Task<IActionResult> GetLockedResults()
+    {
+        var scores = await _db.QuyenJudgeScores.AsNoTracking()
+            .Where(s => _db.QuyenScoreLocks.Any(l => l.EventId == s.EventId
+                && l.AthleteId == s.AthleteId && l.TeamId == s.TeamId))
+            .ToListAsync();
+        return Ok(LatestScores(scores).Select(s => new {
+            s.EventId, s.AthleteId, s.TeamId, s.GiamKhaoId, s.Diem
+        }));
+    }
+
+    private static IEnumerable<QuyenJudgeScoreDto> LatestScores(List<QuyenJudgeScore> scores)
+    {
         // Bản cũ có thể có nhiều phiếu của một giám định. Giữ phiếu mới
         // nhất khi đọc để tính điểm; các dòng lịch sử vẫn nằm trong DB.
         var latest = scores.Where(s => !string.IsNullOrWhiteSpace(s.GiamKhaoId))
             .GroupBy(s => new { s.EventId, s.AthleteId, s.TeamId, s.GiamKhaoId })
             .Select(g => g.OrderByDescending(s => s.CapNhatLuc).ThenByDescending(s => s.Id).First());
-        return Ok(latest.Select(ToDto));
+        return latest.Select(ToDto);
     }
 
     [HttpGet("public")]
@@ -87,12 +105,18 @@ public class QuyenJudgeScoresController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.GiamKhaoId))
             return BadRequest("Thiếu mã giám định.");
         await using var tx = await _db.Database.BeginTransactionAsync();
-        if (dto.CourtId is not null)
+        if (string.IsNullOrWhiteSpace(dto.CourtId)) return BadRequest("Thiếu mã sân của lượt thi.");
         {
             var snapshot = await _db.QuyenLiveSnapshots.FindAsync(dto.CourtId);
             var live = snapshot?.ReadPerformance(dto.EventId, dto.AthleteId, dto.TeamId);
             if (live is null || (long?)live["replayOf"] != dto.ReplayOf || (string?)live["trangThai"] == "cho_bat_dau")
                 return Conflict("Lượt thi đã thay đổi. Hãy kiểm tra lại trước khi gửi điểm.");
+            var status = (string?)live["trangThai"];
+            var elapsed = (double?)live["thoiGianDaTroiGiay"] ?? 0;
+            if (status == "dang_thi" && (double?)live["capNhatDongHoLuc"] is double started)
+                elapsed += Math.Max(0, (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - started) / 1000);
+            if (status != "da_ket_thuc" && (status is not ("dang_thi" or "tam_dung") || elapsed < 30))
+                return Conflict("Lượt thi chưa đủ 30 giây để gửi điểm.");
         }
         var daKhoa = await _db.QuyenScoreLocks.AnyAsync(l =>
             l.EventId == dto.EventId && l.AthleteId == dto.AthleteId && l.TeamId == dto.TeamId);

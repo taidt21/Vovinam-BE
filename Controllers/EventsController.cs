@@ -78,6 +78,7 @@ public class EventsController : ControllerBase
     [HttpDelete("{id}")]
     public async Task<IActionResult> Delete(Guid id)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync();
         var ev = await _db.Events.FindAsync(id);
         if (ev is null) return NotFound();
 
@@ -87,8 +88,14 @@ public class EventsController : ControllerBase
         if (coDiem)
             return Conflict($"Không thể xóa \"{ev.Ten}\" — đã có điểm/kết quả quyền liên quan tới nội dung này.");
 
+        var used = await _db.Matches.CountAsync(m => m.EventId == id && (m.TrangThai != "cho_thi"
+            || m.NguoiThangId != null || _db.MatchLiveSnapshots.Any(x => x.Id == m.Id)
+            || _db.MatchLogEntries.Any(x => x.MatchId == m.Id)));
+        if (used > 0)
+            return Conflict($"Nội dung có {used} trận đang thi hoặc đã có lịch sử. Không thể xóa.");
         _db.Events.Remove(ev);
         await _db.SaveChangesAsync();
+        await tx.CommitAsync();
         await _hub.Clients.All.SendAsync("EventsChanged");
         await _hub.Clients.All.SendAsync("AthletesChanged");
         return NoContent();

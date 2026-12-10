@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.SignalR;
 using VovinamApi.Hubs;
 using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
+using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
 
@@ -28,16 +29,59 @@ public class AdminController : ControllerBase
     // vi với trang Thiết lập giải này.
     //
     // Bọc transaction: nếu 1 bảng lỗi giữa chừng thì rollback hết, không
-    // để lại dữ liệu xoá dở dang. Các bảng Quyền/TrongTai/Snapshot không
-    // có FK constraint thật tới Event/Athlete/Team/Match (EventId/AthleteId
-    // ở đó chỉ là Guid trơn, không khai báo navigation property) nên thứ
-    // tự xoá dưới đây không bắt buộc phải đúng theo FK — vẫn xếp "chi
-    // tiết trước, gốc sau" cho rõ ràng.
+    // để dữ liệu bị xóa dở dang. Xóa bảng chi tiết trước bảng cha theo khóa ngoại.
     [HttpDelete("reset-all")]
-    public async Task<IActionResult> ResetAll([FromServices] IHubContext<MatchHub> hub)
+    public async Task<IActionResult> ResetAll(
+        [FromServices] IHubContext<MatchHub> hub,
+        [FromServices] TournamentResetGate gate,
+        [FromServices] LiveCourtStateStore courts,
+        [FromServices] ILogger<AdminController> logger)
+    {
+        var drained = gate.BeginReset();
+        if (drained is null) return Conflict("Đang có một yêu cầu đặt lại giải.");
+
+        string version;
+        bool uploadsCleaned = true;
+        try
+        {
+            await drained;
+            await DeleteTournamentData();
+            courts.ClearTournament();
+            version = gate.AdvanceVersion();
+            try
+            {
+                ClearUploadsDirectory();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                uploadsCleaned = false;
+                logger.LogError(error, "Đã đặt lại giải nhưng chưa dọn hết thư mục uploads.");
+            }
+        }
+        finally
+        {
+            gate.EndReset();
+        }
+
+        try
+        {
+            await hub.Clients.All.SendAsync("TournamentReset", version);
+        }
+        catch (Exception error)
+        {
+            logger.LogWarning(error, "Đã đặt lại giải nhưng chưa gửi được thông báo SignalR.");
+        }
+
+        if (!uploadsCleaned)
+            return StatusCode(500, "Dữ liệu giải đã được đặt lại. Hãy kiểm tra thư mục uploads và nhật ký máy chủ.");
+        return NoContent();
+    }
+
+    private async Task DeleteTournamentData()
     {
         await using var tx = await _db.Database.BeginTransactionAsync();
 
+        await _db.QuyenScoreLocks.ExecuteDeleteAsync();
         await _db.QuyenJudgeScores.ExecuteDeleteAsync();
         await _db.QuyenResults.ExecuteDeleteAsync();
         await _db.QuyenLuotHoanThanhs.ExecuteDeleteAsync();
@@ -46,6 +90,7 @@ public class AdminController : ControllerBase
         await _db.TrongTais.ExecuteDeleteAsync();
         await _db.TheVdvLogos.ExecuteDeleteAsync();
         await _db.PerformanceOrders.ExecuteDeleteAsync();
+        await _db.MatchLogEntries.ExecuteDeleteAsync();
         await _db.Matches.ExecuteDeleteAsync();
         await _db.Registrations.ExecuteDeleteAsync();
         await _db.Athletes.ExecuteDeleteAsync();
@@ -55,11 +100,6 @@ public class AdminController : ControllerBase
         await _db.Tournaments.ExecuteDeleteAsync();
 
         await tx.CommitAsync();
-        await hub.Clients.All.SendAsync("TournamentReset");
-
-        ClearUploadsDirectory();
-
-        return NoContent();
     }
 
     // Chỉ dọn nội dung do ứng dụng tạo ra trong wwwroot/uploads. Giữ lại

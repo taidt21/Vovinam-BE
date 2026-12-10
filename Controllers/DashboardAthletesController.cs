@@ -123,6 +123,19 @@ public class DashboardAthletesController : ControllerBase
             }
         }
 
+        await using var tx = await _db.Database.BeginTransactionAsync();
+        var currentTeam = await _db.Athletes.Where(a => a.Id == id).Select(a => (Guid?)a.TeamId).SingleOrDefaultAsync();
+        if (currentTeam != athlete.TeamId || (currentTeam != dto.TeamId && (
+            await _db.Matches.AnyAsync(m => (m.AthleteRedId == id || m.AthleteBlueId == id)
+                && (m.TrangThai != "cho_thi" || m.NguoiThangId != null))
+            || await _db.QuyenResults.AnyAsync(r => r.AthleteId == id)
+            || await _db.QuyenJudgeScores.AnyAsync(r => r.AthleteId == id)
+            || await _db.QuyenLuotHoanThanhs.AnyAsync(r => r.AthleteId == id))))
+        {
+            if (shouldDeleteOldImage && imageToSave != oldImage && imageToSave != null)
+                _athleteImages.DeleteLocalFile(imageToSave);
+            return Conflict("Không thể chuyển đoàn khi hồ sơ vừa thay đổi hoặc VĐV đã có dữ liệu thi đấu.");
+        }
         athlete.TeamId = dto.TeamId;
         athlete.HoTen = dto.HoTen;
         athlete.NamSinh = dto.NamSinh;
@@ -137,6 +150,7 @@ public class DashboardAthletesController : ControllerBase
         try
         {
             await _db.SaveChangesAsync();
+            await tx.CommitAsync();
         }
         catch
         {

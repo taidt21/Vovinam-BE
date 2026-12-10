@@ -45,7 +45,8 @@ public sealed class AthleteImageService
     /// đoàn...) truyền rõ folder riêng để không lẫn ảnh giữa các loại.
     /// Nếu tải thất bại trả null để việc import vẫn tiếp tục.
     /// </summary>
-    public async Task<string?> TryDownloadAsync(string? source, CancellationToken cancellationToken = default, string folder = "athletes")
+    public async Task<string?> TryDownloadAsync(string? source, CancellationToken cancellationToken = default, string folder = "athletes",
+        ISet<string>? unavailableOrigins = null)
     {
         var raw = source?.Trim();
         if (string.IsNullOrWhiteSpace(raw)) return null;
@@ -65,7 +66,7 @@ public sealed class AthleteImageService
 
         try
         {
-            using var response = await GetSafeResponseAsync(uri, cancellationToken);
+            using var response = await GetSafeResponseAsync(uri, cancellationToken, unavailableOrigins);
             if (response is null) return null;
 
             if (!response.IsSuccessStatusCode)
@@ -88,7 +89,8 @@ public sealed class AthleteImageService
             // Một số web server WordPress trả logo bằng MIME chung
             // (application/octet-stream). Với logo đơn vị, dùng thêm phần
             // mở rộng URL đã biết để không bỏ sót file ảnh hợp lệ.
-            if (extension is null && folder.Equals("teams", StringComparison.OrdinalIgnoreCase))
+            if (extension is null && (mediaType is null or "application/octet-stream")
+                && folder.Equals("teams", StringComparison.OrdinalIgnoreCase))
             {
                 extension = Path.GetExtension(uri.AbsolutePath).ToLowerInvariant() switch
                 {
@@ -153,6 +155,12 @@ public sealed class AthleteImageService
                 await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
             }
 
+            if (total == 0)
+            {
+                await output.DisposeAsync();
+                TryDeletePhysicalFile(fullPath);
+                return null;
+            }
             createdFile = null; // file hoàn chỉnh, không dọn ở catch/finally
             return $"/uploads/{folder}/{fileName}";
         }
@@ -204,23 +212,33 @@ public sealed class AthleteImageService
         }
     }
 
-    private async Task<HttpResponseMessage?> GetSafeResponseAsync(Uri initialUri, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage?> GetSafeResponseAsync(Uri initialUri, CancellationToken cancellationToken, ISet<string>? unavailableOrigins)
     {
         var current = initialUri;
 
         for (var redirectCount = 0; redirectCount <= MaxRedirects; redirectCount++)
         {
-            if (!await IsSafePublicHttpUriAsync(current))
+            var origin = current.GetLeftPart(UriPartial.Authority);
+            if (unavailableOrigins?.Contains(origin) == true) return null;
+            if (!await IsSafePublicHttpUriAsync(current, cancellationToken))
             {
                 _logger.LogWarning("Chặn URL ảnh không an toàn/private: {Url}", current);
                 return null;
             }
 
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
-            var response = await _httpClient.SendAsync(
-                request,
-                HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken);
+            HttpResponseMessage response;
+            try
+            {
+                response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            }
+            catch (HttpRequestException ex) when (unavailableOrigins != null
+                && ex.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused })
+            {
+                unavailableOrigins.Add(origin);
+                _logger.LogWarning("Máy chủ ảnh {Origin} từ chối kết nối trong lần nhập Excel này.", origin);
+                return null;
+            }
 
             if ((int)response.StatusCode is >= 300 and <= 399 && response.Headers.Location is not null)
             {
@@ -245,7 +263,7 @@ public sealed class AthleteImageService
         return null;
     }
 
-    private async Task<bool> IsSafePublicHttpUriAsync(Uri uri)
+    private async Task<bool> IsSafePublicHttpUriAsync(Uri uri, CancellationToken cancellationToken)
     {
         if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
         if (string.IsNullOrWhiteSpace(uri.Host)) return false;
@@ -255,7 +273,7 @@ public sealed class AthleteImageService
         IPAddress[] addresses;
         try
         {
-            addresses = await Dns.GetHostAddressesAsync(uri.DnsSafeHost);
+            addresses = await Dns.GetHostAddressesAsync(uri.DnsSafeHost, cancellationToken);
         }
         catch
         {

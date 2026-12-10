@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.IdentityModel.Tokens;
 using System.Diagnostics;
 using System.Net;
@@ -28,10 +29,11 @@ Directory.CreateDirectory(logDir);
 var logFilePath = Path.Combine(logDir, $"app-{DateTime.Now:yyyy-MM-dd}.log");
 builder.Logging.AddProvider(new FileLoggerProvider(logFilePath));
 
-builder.Services.AddControllers();
+builder.Services.AddSingleton<TournamentResetGate>();
+builder.Services.AddControllers(options => options.Filters.AddService<TournamentResetGate>());
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
-builder.Services.AddSignalR();
+builder.Services.AddSignalR(options => options.AddFilter<TournamentResetGate>());
 builder.Services.AddSingleton<LiveCourtStateStore>();
 builder.Services.AddSingleton<ManHinhCongKhaiLauncher>();
 
@@ -78,6 +80,16 @@ builder.Services
     })
     .AddJwtBearer(options =>
     {
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                if (context.Request.Path.StartsWithSegments("/hubs/match") &&
+                    context.Request.Query.TryGetValue("access_token", out var token))
+                    context.Token = token.ToString();
+                return Task.CompletedTask;
+            },
+        };
         options.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuer = true,

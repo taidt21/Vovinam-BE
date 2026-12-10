@@ -56,6 +56,15 @@ public class LiveCourtStateStore
     // Sân khác nhau dùng khoá khác nhau, không ảnh hưởng lẫn nhau.
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _courtLocks = new();
 
+    // ResetAll gọi sau commit, khi không còn thao tác sân nào đang chạy.
+    public void ClearTournament()
+    {
+        _courts.Clear();
+        _logs.Clear();
+        _pressWindows.Clear();
+        _courtLocks.Clear();
+    }
+
     public async Task WithCourtLockAsync(string courtId, Func<Task> action)
     {
         var sem = _courtLocks.GetOrAdd(courtId, _ => new SemaphoreSlim(1, 1));
@@ -179,13 +188,18 @@ public class LiveCourtStateStore
             MatchTimeLabel = matchTimeLabel ?? ComputeMatchTimeLabel(courtId),
             GiamDinhId = giamDinhId,
         };
+        AppendLog(courtId, entry);
+        return entry;
+    }
+
+    public void AppendLog(string courtId, LogEntry entry)
+    {
         var log = _logs.GetOrAdd(courtId, _ => new List<LogEntry>());
         lock (log)
         {
             log.Add(entry);
             if (log.Count > 300) log.RemoveAt(0); // chặn phình vô hạn nếu quên clear giữa các trận
         }
-        return entry;
     }
 
     // Xoá đúng 1 dòng log theo Id — dùng cho "hoàn tác" điều chỉnh điểm
@@ -222,7 +236,7 @@ public class LiveCourtStateStore
         {
             var trangThai = trangThaiNode.GetValue<string>();
             var conLai = conLaiNode.GetValue<double>();
-            var capNhat = capNhatNode.GetValue<long>();
+            var capNhat = capNhatNode.GetValue<double>();
 
             if (trangThai != "dang_thi" && trangThai != "nghi_giua_hiep") return conLai;
 
@@ -265,43 +279,31 @@ public class LiveCourtStateStore
     }
 
     // ===== Bấm đèn đối kháng =====
-    private class PressRecord
+    public sealed record JudgePress(Guid JudgeId, int Points, DateTimeOffset ReceivedAt);
+
+    public sealed record PressWindow(string SessionId, IReadOnlyList<JudgePress> Votes)
     {
-        public string GiamDinhId = "";
-        public int Diem;
-        public DateTimeOffset Luc;
+        // Với ba trọng tài riêng biệt, ít nhất hai phiếu +2 mới được tính hai điểm.
+        public int Points => Votes.Count < 3 ? 0 : (Votes.Count(vote => vote.Points == 2) >= 2 ? 2 : 1);
     }
 
-    // Gộp theo MÀU (không tách theo mức điểm nữa) — đủ 3 người đồng ý
-    // cùng màu trong cửa sổ thời gian (đọc từ Tournament.CuaSoDongThuanGiay,
-    // BTC tự chỉnh ở Thiết lập giải — trước đây đóng cứng 1.5s ở đây) là
-    // ĐỦ ĐIỀU KIỆN, mức điểm thật (1 hay 2) quyết định bằng đa số NGAY
-    // TRONG đúng 3 người đó. Luôn chốt lại đúng lúc vừa đủ 3 (không đợi
-    // thêm người thứ 4/5), nên nhóm xét luôn có số lẻ — luôn ra đa số rõ
-    // ràng, không thể hòa.
-    private const int ConsensusThreshold = 3;
-    private readonly ConcurrentDictionary<string, List<PressRecord>> _pressWindows = new();
+    private readonly ConcurrentDictionary<string, PressWindow> _pressWindows = new();
 
-    public (int diem, int soLuong)? RegisterPressAndCheckConsensus(
-        string courtId, string mau, int diem, string giamDinhId, DateTimeOffset luc, double cuaSoDongThuanGiay)
+    // Hai bước này chỉ được gọi bên trong khóa sân. Phiếu cũ vẫn nguyên vẹn
+    // nếu giao dịch lưu phiếu mới hoặc ghi điểm bị hủy.
+    public PressWindow PreviewPress(string courtId, string color, string sessionId, JudgePress press, DateTimeOffset cutoff)
     {
-        var consensusWindow = TimeSpan.FromSeconds(cuaSoDongThuanGiay);
-        var bucketKey = $"{courtId}::{mau}";
-        var list = _pressWindows.GetOrAdd(bucketKey, _ => new List<PressRecord>());
-        lock (list)
-        {
-            list.RemoveAll(p => luc - p.Luc > consensusWindow);
-            list.RemoveAll(p => p.GiamDinhId == giamDinhId); // 1 trọng tài chỉ tính lần bấm gần nhất trong cửa sổ
-            list.Add(new PressRecord { GiamDinhId = giamDinhId, Diem = diem, Luc = luc });
+        var votes = new List<JudgePress>(3);
+        if (_pressWindows.TryGetValue($"{courtId}::{color}", out var previous) && previous.SessionId == sessionId)
+            votes.AddRange(previous.Votes.Where(v => v.ReceivedAt >= cutoff && v.JudgeId != press.JudgeId));
+        votes.Add(press);
+        return new PressWindow(sessionId, votes);
+    }
 
-            if (list.Count >= ConsensusThreshold)
-            {
-                var group = list.Take(ConsensusThreshold).ToList();
-                var diemDaSo = group.GroupBy(p => p.Diem).OrderByDescending(g => g.Count()).First().Key;
-                list.Clear(); // dùng xong đợt này — đếm lại từ đầu cho pha ra đòn kế tiếp
-                return (diemDaSo, group.Count);
-            }
-        }
-        return null;
+    public void CommitPress(string courtId, string color, PressWindow window)
+    {
+        var key = $"{courtId}::{color}";
+        if (window.Points > 0) _pressWindows.TryRemove(key, out _);
+        else _pressWindows[key] = window;
     }
 }

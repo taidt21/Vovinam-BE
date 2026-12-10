@@ -29,6 +29,11 @@ public class MatchUpdateDto
 }
 public record FinishMatchDto(Guid NguoiThangId, string LyDoKetThuc, string? CourtId);
 
+// null cho cả hai giá trị mới chỉ có nghĩa là đấu lại nếu Action là "replay".
+public record ReviseMatchResultDto(
+    string Action, Guid? ExpectedWinnerId, string? ExpectedReason,
+    Guid? WinnerId, string? Reason, bool KeepPlayedNextMatch);
+
 public class MatchUpsertDto
 {
     public Guid Id { get; set; } // sinh sẵn ở frontend lúc bốc thăm, giữ nguyên để nextMatchId trỏ đúng

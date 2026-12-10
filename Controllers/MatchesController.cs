@@ -41,8 +41,17 @@ public class MatchesController : ControllerBase
     [HttpPut("{id}")]
     public async Task<IActionResult> UpdateOne(Guid id, MatchUpdateDto dto)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync();
         var match = await _db.Matches.FindAsync(id);
         if (match is null) return NotFound();
+        if (dto.TrangThai == "dang_thi" && (match.TrangThai == "da_hoan_thanh"
+            || dto.AthleteRedId != match.AthleteRedId || dto.AthleteBlueId != match.AthleteBlueId))
+            return Conflict("Trạng thái hoặc VĐV của trận đã thay đổi. Hãy kiểm tra trước khi mở sân.");
+
+        // Một lượt mới (kể cả đấu lại) không được phục hồi snapshot của lượt trước
+        // nếu có màn hình JoinCourt giữa lúc cập nhật lịch và lúc thư ký mở sân.
+        if (match.TrangThai == "cho_thi" && dto.TrangThai == "dang_thi")
+            await _db.MatchLiveSnapshots.Where(snapshot => snapshot.Id == id).ExecuteDeleteAsync();
 
         match.AthleteRedId = dto.AthleteRedId;
         match.AthleteBlueId = dto.AthleteBlueId;
@@ -52,6 +61,7 @@ public class MatchesController : ControllerBase
         match.CourtId = dto.CourtId;
 
         await _db.SaveChangesAsync();
+        await tx.CommitAsync();
         // Báo ngay cho mọi trang BTK đang mở, bất kể đang ở sân nào — thay
         // vì để họ tự phát hiện qua vòng thăm dò 3 giây. Không kèm dữ liệu
         // trong tín hiệu này, ai nhận được tự gọi lại GetAll — đơn giản
@@ -112,6 +122,70 @@ public class MatchesController : ControllerBase
         return Ok(ToDto(match));
     }
 
+    [Authorize(Roles = "Admin,BanThuKy")]
+    [HttpPut("{id:guid}/result-revision")]
+    public async Task<IActionResult> ReviseResult(Guid id, ReviseMatchResultDto dto)
+    {
+        var replay = dto.Action == "replay";
+        if (dto.Action is not ("edit" or "replay"))
+            return BadRequest("Thao tác sửa kết quả không hợp lệ.");
+        if (replay && (dto.WinnerId.HasValue || dto.Reason != null))
+            return BadRequest("Yêu cầu đấu lại không được kèm kết quả mới.");
+        if (!replay && (!dto.WinnerId.HasValue || string.IsNullOrWhiteSpace(dto.Reason)))
+            return BadRequest("Cần chọn VĐV thắng và lý do kết thúc.");
+
+        await using var tx = await _db.Database.BeginTransactionAsync();
+        var match = await _db.Matches.FindAsync(id);
+        if (match is null) return NotFound();
+
+        if (replay && match.TrangThai == "cho_thi" && match.CourtId == null
+            && match.NguoiThangId == null && match.LyDoKetThuc == null)
+            return NoContent();
+        if (match.TrangThai != "da_hoan_thanh")
+            return Conflict("Trận không còn ở trạng thái đã kết thúc.");
+        if (!replay && dto.WinnerId != match.AthleteRedId && dto.WinnerId != match.AthleteBlueId)
+            return Conflict("VĐV thắng phải thuộc trận đang sửa.");
+        if (!replay && match.NguoiThangId == dto.WinnerId && match.LyDoKetThuc == dto.Reason)
+            return NoContent();
+        if (match.NguoiThangId != dto.ExpectedWinnerId || match.LyDoKetThuc != dto.ExpectedReason)
+            return Conflict("Máy khác đã sửa kết quả. Hãy kiểm tra lại trước khi xác nhận.");
+
+        if (match.NguoiThangId != dto.WinnerId && match.NextMatchId is Guid nextId)
+        {
+            var next = await _db.Matches.FindAsync(nextId);
+            if (next is null || next.Id == id || next.EventId != match.EventId
+                || match.NextMatchSlot is not ("do" or "xanh"))
+                return Conflict("Liên kết sang vòng kế tiếp không hợp lệ.");
+
+            var red = match.NextMatchSlot == "do";
+            var occupant = red ? next.AthleteRedId : next.AthleteBlueId;
+            if (next.TrangThai != "cho_thi")
+            {
+                if (occupant != dto.WinnerId && !dto.KeepPlayedNextMatch)
+                    return Conflict("Vòng kế tiếp đã bắt đầu. Hãy xem lại và xác nhận giữ nguyên trận đó.");
+            }
+            else if (occupant != dto.WinnerId)
+            {
+                if (occupant.HasValue && occupant != match.NguoiThangId)
+                    return Conflict("Suất vào vòng sau đang thuộc một VĐV khác. Hãy kiểm tra sơ đồ.");
+                if (red) next.AthleteRedId = dto.WinnerId;
+                else next.AthleteBlueId = dto.WinnerId;
+            }
+        }
+
+        match.NguoiThangId = dto.WinnerId;
+        match.LyDoKetThuc = dto.Reason;
+        if (replay)
+        {
+            match.TrangThai = "cho_thi";
+            match.CourtId = null;
+        }
+        await _db.SaveChangesAsync();
+        await tx.CommitAsync();
+        await _hub.Clients.All.SendAsync("MatchesChanged");
+        return NoContent();
+    }
+
     // Thay TOÀN BỘ trận của 1 nội dung = bốc thăm — chỉ Admin (khớp đúng
     // nút "Bốc thăm" chỉ hiện cho Admin ở giao diện).
     [Authorize(Roles = "Admin")]
@@ -123,6 +197,16 @@ public class MatchesController : ControllerBase
         foreach (var match in matches)
             if (!nextById.TryAdd(match.Id, match.NextMatchId))
                 return BadRequest("Sơ đồ có mã trận trùng nhau.");
+
+        var slots = new HashSet<(Guid, string)>();
+        foreach (var match in matches)
+        {
+            if (match.NextMatchId is not Guid next) continue;
+            if (match.NextMatchSlot is not ("do" or "xanh"))
+                return BadRequest("Trận nguồn cần chỉ định góc đỏ hoặc xanh của trận tiếp theo.");
+            if (!slots.Add((next, match.NextMatchSlot)))
+                return BadRequest("Hai trận nguồn cùng trỏ vào một góc của trận tiếp theo.");
+        }
 
         var checkedIds = new HashSet<Guid>();
         foreach (var match in matches)

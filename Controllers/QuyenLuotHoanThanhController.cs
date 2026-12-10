@@ -57,6 +57,18 @@ public class QuyenLuotHoanThanhController : ControllerBase
                 || (long?)live["capNhatLuc"] != dto.CapNhatLuc)
                 return Conflict("Lượt thi đã thay đổi. Hãy kiểm tra lại trước khi xác nhận.");
         }
+        if (dto.LyDo == "hoan_thanh")
+        {
+            var locked = await _db.QuyenScoreLocks.AnyAsync(x => x.EventId == dto.EventId
+                && x.AthleteId == dto.AthleteId && x.TeamId == dto.TeamId);
+            var judges = await _db.QuyenJudgeScores.Where(x => x.EventId == dto.EventId
+                && x.AthleteId == dto.AthleteId && x.TeamId == dto.TeamId && x.GiamKhaoId.Trim() != "")
+                .Select(x => x.GiamKhaoId).Distinct().CountAsync();
+            if (!locked || judges != 5)
+                return Conflict("Cần đủ điểm của 5 giám định và khóa điểm trước khi xác nhận hoàn thành.");
+        }
+        else if (dto.LyDo is not ("chan_thuong" or "quen_bai" or "dung_bai" or "roi_vu_khi" or "loi_may"))
+            return BadRequest("Lý do kết thúc lượt không hợp lệ.");
         if (existing != null)
         {
             existing.LyDo = dto.LyDo;

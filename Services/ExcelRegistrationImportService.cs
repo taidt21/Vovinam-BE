@@ -15,6 +15,13 @@ public class ExcelRegistrationImportService
     private readonly AthleteImageService _imageService;
     private readonly List<string> _warnings = [];
 
+    private readonly Dictionary<(string Folder, int Row), string> _prepared = [];
+    private readonly HashSet<(string Folder, string Path)> _newFiles = [];
+    private readonly HashSet<(string Folder, string Path)> _usedFiles = [];
+    private readonly HashSet<string> _previousLogos = [];
+    private readonly HashSet<string> _unavailableOrigins = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> _imageWarnings = [];
+
     public ExcelRegistrationImportService(
         ApplicationDbContext db,
         AthleteImageService imageService)
@@ -37,28 +44,70 @@ public class ExcelRegistrationImportService
         if (athleteSheet is null)
             throw new InvalidDataException("Không tìm thấy sheet \"VĐV\" trong file Excel.");
 
-        await using var tx = await _db.Database.BeginTransactionAsync();
-
-        var teams = await ImportTeams(teamsSheet);
-        var staff = await ImportStaff(staffSheet, teams);
-        var athletes = await ImportAthletes(athleteSheet, teams);
-
-        await _db.SaveChangesAsync();
-        await tx.CommitAsync();
-
-        return new
+        var committed = false;
+        try
         {
-            donVi = teams.TeamIds.Values.Distinct().Count(),
-            donViMoi = teams.Created,
-            logoDonVi = teams.Images,
-            canBo = staff.Imported,
-            anhCanBo = staff.Images,
-            vdv = athletes.Imported,
-            anhVdv = athletes.Images,
-            dangKyNoiDung = athletes.Registrations,
-            boQua = staff.Skipped + athletes.Skipped,
-            canhBao = _warnings
-        };
+            await PrepareImages(teamsSheet, "teams", "Link logo", "Logo");
+            await PrepareImages(staffSheet, "can-bo-doan", "Link ảnh", "Ảnh", "Ảnh đại diện", "URL ảnh");
+            await PrepareImages(athleteSheet, "athletes", "Link ảnh", "Ảnh", "Ảnh đại diện", "URL ảnh");
+
+            await using var tx = await _db.Database.BeginTransactionAsync();
+
+            var teams = await ImportTeams(teamsSheet);
+            var staff = await ImportStaff(staffSheet, teams);
+            var athletes = await ImportAthletes(athleteSheet, teams);
+
+            await _db.SaveChangesAsync();
+            await tx.CommitAsync();
+
+            committed = true;
+
+            return new
+            {
+                donVi = teams.TeamIds.Values.Distinct().Count(),
+                donViMoi = teams.Created,
+                logoDonVi = teams.Images,
+                canBo = staff.Imported,
+                anhCanBo = staff.Images,
+                vdv = athletes.Imported,
+                anhVdv = athletes.Images,
+                dangKyNoiDung = athletes.Registrations,
+                boQua = staff.Skipped + athletes.Skipped,
+                canhBaoAnh = _imageWarnings,
+                canhBao = _warnings
+            };
+        }
+        finally
+        {
+            foreach (var file in _newFiles)
+                if (!committed || !_usedFiles.Contains(file))
+                    _imageService.DeleteLocalFile(file.Path, file.Folder);
+            if (committed)
+                foreach (var logo in _previousLogos)
+                    if (!_usedFiles.Contains(("teams", logo))) _imageService.DeleteLocalFile(logo, "teams");
+        }
+    }
+
+    private async Task PrepareImages(IXLWorksheet? sheet, string folder, params string[] aliases)
+    {
+        if (sheet == null || HeaderMap.Create(sheet).Find(aliases) is not int column) return;
+        foreach (var row in sheet.RowsUsed().Skip(1))
+        {
+            var source = CellText(row, column);
+            if (source.Length == 0) continue;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var path = await _imageService.TryDownloadAsync(source, timeout.Token, folder, _unavailableOrigins);
+            if (path == null) continue;
+            _prepared[(folder, row.RowNumber())] = path;
+            if (!_imageService.IsManagedLocalPath(source, folder)) _newFiles.Add((folder, path));
+        }
+    }
+
+    private string? UseImage(string folder, int row)
+    {
+        if (!_prepared.TryGetValue((folder, row), out var path)) return null;
+        _usedFiles.Add((folder, path));
+        return path;
     }
 
     private static IXLWorksheet? GetSheet(XLWorkbook wb, params string[] names)
@@ -102,18 +151,17 @@ public class ExcelRegistrationImportService
                 var logoUrl = CellText(row, logoIndex);
                 if (!string.IsNullOrWhiteSpace(logoUrl))
                 {
-                    var downloaded = await _imageService.TryDownloadAsync(logoUrl, folder: "teams");
+                    var downloaded = UseImage("teams", row.RowNumber());
                     if (!string.IsNullOrWhiteSpace(downloaded))
                     {
                         var oldLogo = team.LogoUrl;
                         team.LogoUrl = downloaded;
                         images++;
-                        if (!string.Equals(oldLogo, downloaded, StringComparison.OrdinalIgnoreCase))
-                            _imageService.DeleteLocalFile(oldLogo, "teams");
+                        if (oldLogo != null && oldLogo != downloaded) _previousLogos.Add(oldLogo);
                     }
                     else
                     {
-                        Warn($"Sheet {ws.Name}, dòng {row.RowNumber()}: không tải được logo của đơn vị \"{name}\".");
+                        _imageWarnings.Add($"Sheet {ws.Name}, dòng {row.RowNumber()}: không tải được logo của đơn vị \"{name}\".");
                     }
                 }
             }
@@ -127,6 +175,9 @@ public class ExcelRegistrationImportService
             }
         }
 
+        _usedFiles.RemoveWhere(file => file.Folder == "teams");
+        foreach (var team in existingTeams)
+            if (team.LogoUrl != null) _usedFiles.Add(("teams", team.LogoUrl));
         return new TeamImportResult(result, created, images);
     }
 
@@ -183,10 +234,10 @@ public class ExcelRegistrationImportService
             }
 
             var imageUrl = imageColumn is int imageIndex ? CellText(row, imageIndex) : "";
-            var downloadedImage = await _imageService.TryDownloadAsync(imageUrl, folder: "can-bo-doan");
+            var downloadedImage = UseImage("can-bo-doan", rowNumber);
             if (!string.IsNullOrWhiteSpace(downloadedImage)) images++;
             else if (!string.IsNullOrWhiteSpace(imageUrl))
-                Warn($"Sheet {ws.Name}, dòng {rowNumber}: không tải được ảnh cán bộ \"{name}\".");
+                _imageWarnings.Add($"Sheet {ws.Name}, dòng {rowNumber}: không tải được ảnh cán bộ \"{name}\".");
 
             _db.CanBoDoans.Add(new CanBoDoan
             {
@@ -255,10 +306,10 @@ public class ExcelRegistrationImportService
             }
 
             var imageUrl = imageColumn is int imageIndex ? CellText(row, imageIndex) : "";
-            var downloadedImage = await _imageService.TryDownloadAsync(imageUrl, folder: "athletes");
+            var downloadedImage = UseImage("athletes", rowNumber);
             if (!string.IsNullOrWhiteSpace(downloadedImage)) images++;
             else if (!string.IsNullOrWhiteSpace(imageUrl))
-                Warn($"Sheet {ws.Name}, dòng {rowNumber}: không tải được ảnh VĐV \"{name}\".");
+                _imageWarnings.Add($"Sheet {ws.Name}, dòng {rowNumber}: không tải được ảnh VĐV \"{name}\".");
 
             var athlete = new Athlete
             {
@@ -280,8 +331,7 @@ public class ExcelRegistrationImportService
             {
                 var candidates = eventsByName[Normalize(eventName)].ToList();
                 var matched = candidates.FirstOrDefault(x => x.NhomTuoi == ageGroup)
-                    ?? candidates.FirstOrDefault(x => x.NhomTuoi == 0)
-                    ?? (candidates.Count == 1 ? candidates[0] : null);
+                    ?? candidates.FirstOrDefault(x => x.NhomTuoi == 0);
 
                 if (matched is null)
                 {

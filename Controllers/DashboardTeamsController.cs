@@ -73,11 +73,16 @@ public class DashboardTeamsController : ControllerBase
     [HttpDelete("{id}")]
     public async Task<IActionResult> Delete(Guid id)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync();
         var team = await _db.Teams.Include(t => t.Athletes).FirstOrDefaultAsync(t => t.Id == id);
         if (team is null) return NotFound();
 
         if (team.Athletes.Count > 0)
             return Conflict($"Không thể xóa \"{team.Ten}\" — còn {team.Athletes.Count} VĐV thuộc đoàn này. Xóa hoặc chuyển đoàn cho các VĐV đó trước.");
+
+        var staff = await _db.CanBoDoans.CountAsync(c => c.TeamId == id);
+        if (staff > 0)
+            return Conflict($"Đoàn còn {staff} cán bộ. Hãy chuyển hoặc xử lý hồ sơ cán bộ trước khi xóa đoàn.");
 
         var coDiem = await _db.QuyenJudgeScores.AnyAsync(s => s.TeamId == id)
             || await _db.QuyenLuotHoanThanhs.AnyAsync(l => l.TeamId == id)
@@ -88,6 +93,7 @@ public class DashboardTeamsController : ControllerBase
 
         _db.Teams.Remove(team);
         await _db.SaveChangesAsync();
+        await tx.CommitAsync();
         await _hub.Clients.All.SendAsync("TeamsChanged");
         return NoContent();
     }
