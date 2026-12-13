@@ -8,6 +8,7 @@ public class DashboardAthleteDto
     public string HoTen { get; set; } = string.Empty;
     public int NamSinh { get; set; }
     public string GioiTinh { get; set; } = string.Empty;
+    public string? DrawGroupName { get; set; }
     public int NhomTuoi { get; set; }
     public string? AnhDaiDien { get; set; }
     public Guid TeamId { get; set; }
@@ -17,7 +18,7 @@ public class DashboardAthleteDto
 public class DashboardAthleteUpsertDto
 {
     [Required] public string HoTen { get; set; } = string.Empty;
-    [Range(1970, 2100)] public int NamSinh { get; set; }
+    public int NamSinh { get; set; }
     [Required] public string GioiTinh { get; set; } = string.Empty;
     public int NhomTuoi { get; set; }
     [MaxLength(2048)] public string? AnhDaiDien { get; set; }

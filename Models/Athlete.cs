@@ -4,6 +4,7 @@ public enum GioiTinh
 {
     Nam,
     Nu,
+    ChuaXacDinh,
 }
 
 public class Athlete
@@ -12,6 +13,7 @@ public class Athlete
     public string HoTen { get; set; } = string.Empty;
     public int NamSinh { get; set; }
     public GioiTinh GioiTinh { get; set; }
+    public string? DrawGroupName { get; set; }
     public int NhomTuoi { get; set; }
 
     // URL ảnh đại diện do cổng đăng ký/WordPress cung cấp. Nullable để

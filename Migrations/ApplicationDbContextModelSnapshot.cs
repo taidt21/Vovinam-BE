@@ -19,6 +19,9 @@ namespace vovinam_backend.Migrations
 
             modelBuilder.Entity("VovinamApi.Models.Athlete", b =>
                 {
+                    b.Property<string>("DrawGroupName")
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
@@ -108,6 +111,12 @@ namespace vovinam_backend.Migrations
 
             modelBuilder.Entity("VovinamApi.Models.CompetitionEvent", b =>
                 {
+                    b.Property<string>("DrawEventCode")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DrawGroupName")
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
@@ -255,6 +264,15 @@ namespace vovinam_backend.Migrations
 
             modelBuilder.Entity("VovinamApi.Models.PerformanceOrder", b =>
                 {
+                    b.Property<string>("DrawCode")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DrawSignature")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("MemberIdsJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");

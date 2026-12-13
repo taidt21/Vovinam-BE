@@ -5,7 +5,9 @@ using VovinamApi.Models;
 
 namespace VovinamApi.Controllers;
 
-// Chỉ dùng khi bản ghi trạng thái cũ chưa lưu giới tính và ảnh riêng không hiển thị được.
+// Chỉ dùng khi bản ghi trạng thái cũ chưa lưu ảnh đại diện trực tiếp. Nếu
+// đoàn có logo thì ưu tiên trả logo để mọi nơi dùng chung avatar tròn theo
+// đơn vị. Nếu chưa có logo mới rơi về ảnh mặc định nam/nữ.
 [ApiController]
 [Route("api/portraits")]
 public class PortraitsController(ApplicationDbContext db) : ControllerBase
@@ -29,8 +31,18 @@ public class PortraitsController(ApplicationDbContext db) : ControllerBase
 
     private async Task<IActionResult> Portrait(IQueryable<Athlete> athletes)
     {
-        var genders = await athletes.Select(a => a.GioiTinh).Distinct().Take(2).ToListAsync();
-        if (genders.Count != 1) return NotFound();
+        var rows = await athletes
+            .Select(a => new { a.GioiTinh, TeamLogo = a.Team != null ? a.Team.LogoUrl : null })
+            .Take(4)
+            .ToListAsync();
+
+        if (rows.Count == 0) return NotFound();
+
+        var teamLogo = rows.Select(r => r.TeamLogo).FirstOrDefault(url => !string.IsNullOrWhiteSpace(url));
+        if (!string.IsNullOrWhiteSpace(teamLogo)) return LocalRedirect(teamLogo!);
+
+        var genders = rows.Select(r => r.GioiTinh).Distinct().Take(2).ToList();
+        if (genders.Count != 1 || genders[0] == GioiTinh.ChuaXacDinh) return NotFound();
         return LocalRedirect(genders[0] == GioiTinh.Nu ? "/vdv-nu.jpg" : "/vdv-nam.jpg");
     }
 }

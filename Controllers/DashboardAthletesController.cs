@@ -28,13 +28,17 @@ public class DashboardAthletesController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<List<DashboardAthleteDto>>> GetAll()
     {
-        var athletes = await _db.Athletes.Include(a => a.Registrations).ToListAsync();
+        var athletes = await _db.Athletes
+            .Include(a => a.Registrations)
+            .Include(a => a.Team)
+            .ToListAsync();
         return Ok(athletes.Select(ToDto));
     }
     [Authorize(Roles = "Admin")]
     [HttpPost]
     public async Task<ActionResult<DashboardAthleteDto>> Create(DashboardAthleteUpsertDto dto)
     {
+        if (dto.NamSinh is < 1970 or > 2100) return BadRequest("Năm sinh phải từ 1970 đến 2100.");
         if (!await _db.Teams.AnyAsync(t => t.Id == dto.TeamId))
             return BadRequest("Đoàn không tồn tại");
 
@@ -78,7 +82,7 @@ public class DashboardAthletesController : ControllerBase
             NamSinh = athlete.NamSinh,
             GioiTinh = dto.GioiTinh,
             NhomTuoi = athlete.NhomTuoi,
-            AnhDaiDien = athlete.AnhDaiDien,
+            AnhDaiDien = athlete.AnhDaiDien ?? (await _db.Teams.Where(t => t.Id == athlete.TeamId).Select(t => t.LogoUrl).FirstOrDefaultAsync()),
             TeamId = athlete.TeamId,
             EventIds = dto.EventIds,
         });
@@ -89,10 +93,16 @@ public class DashboardAthletesController : ControllerBase
     {
         var athlete = await _db.Athletes.Include(a => a.Registrations).FirstOrDefaultAsync(a => a.Id == id);
         if (athlete is null) return NotFound();
+        if (!(dto.NamSinh == 0 && athlete.DrawGroupName != null) && (dto.NamSinh is < 1970 or > 2100))
+            return BadRequest("Năm sinh phải từ 1970 đến 2100.");
 
         if (!await _db.Teams.AnyAsync(t => t.Id == dto.TeamId))
             return BadRequest("Đoàn không tồn tại");
 
+        if (athlete.DrawGroupName != null && (athlete.TeamId != dto.TeamId || athlete.NhomTuoi != dto.NhomTuoi ||
+            athlete.Registrations.Any(r => !dto.EventIds.Contains(r.EventId) && _db.PerformanceOrders.Any(o =>
+                o.EventId == r.EventId && o.MemberIdsJson != null && o.MemberIdsJson.Contains(id.ToString())))))
+            return Conflict("Đoàn, nhóm và đăng ký của lượt Excel được cập nhật trong Import kết quả đã bốc thăm.");
         var oldImage = athlete.AnhDaiDien;
         var requestedImage = NormalizeAnhDaiDien(dto.AnhDaiDien);
         var imageToSave = oldImage;
@@ -176,6 +186,9 @@ public class DashboardAthletesController : ControllerBase
         var athlete = await _db.Athletes.FindAsync(id);
         if (athlete is null) return NotFound();
 
+        if (athlete.DrawGroupName != null && await _db.PerformanceOrders.AnyAsync(o =>
+            o.MemberIdsJson != null && o.MemberIdsJson.Contains(id.ToString())))
+            return Conflict("VĐV đang thuộc đội hình đã nhập. Hãy cập nhật lượt thi qua file Excel.");
         var coDiem = await _db.QuyenJudgeScores.AnyAsync(s => s.AthleteId == id)
             || await _db.QuyenLuotHoanThanhs.AnyAsync(l => l.AthleteId == id)
             || await _db.QuyenResults.AnyAsync(r => r.AthleteId == id);
@@ -197,7 +210,8 @@ public class DashboardAthletesController : ControllerBase
         NamSinh = a.NamSinh,
         GioiTinh = GioiTinhToString(a.GioiTinh),
         NhomTuoi = a.NhomTuoi,
-        AnhDaiDien = a.AnhDaiDien,
+        DrawGroupName = a.DrawGroupName,
+        AnhDaiDien = a.Team?.LogoUrl ?? a.AnhDaiDien,
         TeamId = a.TeamId,
         EventIds = a.Registrations.Select(r => r.EventId).ToList(),
     };
@@ -212,6 +226,7 @@ public class DashboardAthletesController : ControllerBase
     {
         "nam" => GioiTinh.Nam,
         "nu" => GioiTinh.Nu,
+        "chua_xac_dinh" => GioiTinh.ChuaXacDinh,
         _ => throw new ArgumentException($"Giá trị 'gioiTinh' không hợp lệ: {s}"),
     };
 
@@ -219,6 +234,7 @@ public class DashboardAthletesController : ControllerBase
     {
         GioiTinh.Nam => "nam",
         GioiTinh.Nu => "nu",
+        GioiTinh.ChuaXacDinh => "chua_xac_dinh",
         _ => throw new ArgumentException($"GioiTinh không hợp lệ: {g}"),
     };
 }

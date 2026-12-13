@@ -9,6 +9,7 @@ public class EventDto
     public string Loai { get; set; } = string.Empty;
     public string GioiTinh { get; set; } = string.Empty;
     public string HinhThucThi { get; set; } = string.Empty;
+    public string? DrawGroupName { get; set; }
     public int NhomTuoi { get; set; }
     public int? HangCan { get; set; }
     public int? ThoiGianBaiGiay { get; set; }

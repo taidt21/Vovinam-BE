@@ -109,6 +109,7 @@ public class EventsController : ControllerBase
         GioiTinh = GioiTinhToString(e.GioiTinh),
         HinhThucThi = HinhThucThiToString(e.HinhThucThi),
         NhomTuoi = e.NhomTuoi,
+        DrawGroupName = e.DrawGroupName,
         HangCan = e.HangCan,
         ThoiGianBaiGiay = e.ThoiGianBaiGiay,
     };

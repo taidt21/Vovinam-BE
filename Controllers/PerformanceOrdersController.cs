@@ -32,7 +32,9 @@ public class PerformanceOrdersController : ControllerBase
     [HttpPut("by-event/{eventId}")]
     public async Task<ActionResult<List<PerformanceOrderDto>>> ReplaceForEvent(Guid eventId, List<PerformanceOrderUpsertDto> orders)
     {
+        await using var transaction = await _db.Database.BeginTransactionAsync();
         var old = await _db.PerformanceOrders.Where(o => o.EventId == eventId).ToListAsync();
+        if (old.Any(o => o.DrawCode != null)) return Conflict("Nội dung đã nhập từ Excel. Hãy cập nhật qua chức năng import để giữ STT và đội hình.");
         _db.PerformanceOrders.RemoveRange(old);
 
         var created = orders.Select(o => new PerformanceOrder
@@ -46,6 +48,7 @@ public class PerformanceOrdersController : ControllerBase
         _db.PerformanceOrders.AddRange(created);
 
         await _db.SaveChangesAsync();
+        await transaction.CommitAsync();
         await _hub.Clients.All.SendAsync("PerformanceOrdersChanged");
         return Ok(created.Select(ToDto));
     }
@@ -56,6 +59,8 @@ public class PerformanceOrdersController : ControllerBase
         EventId = o.EventId,
         AthleteId = o.AthleteId,
         TeamId = o.TeamId,
+        DrawCode = o.DrawCode,
+        MemberIds = o.MemberIdsJson == null ? null : System.Text.Json.JsonSerializer.Deserialize<Guid[]>(o.MemberIdsJson),
         ThuTu = o.ThuTu,
     };
 }
