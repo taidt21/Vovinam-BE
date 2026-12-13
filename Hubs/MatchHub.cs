@@ -190,6 +190,126 @@ public class MatchHub : Hub
             .SendAsync("EventSummaryCleared", courtId, revision);
     }
 
+    // Một lệnh cho mở, thay hoặc trả trận đang chờ. Chỉ công bố sau khi lịch
+    // và bản lưu của sân đã được ghi cùng nhau. Không gửi lại toàn bộ Match từ UI.
+    [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
+    public Task SwitchCourtMatch(string courtId, Guid? expectedId, string? expectedRunId,
+        Guid? nextId, Guid? redId, Guid? blueId)
+    {
+        EnsureAssignedCourt(courtId);
+        if (string.IsNullOrWhiteSpace(courtId) || (expectedId == null && nextId == null))
+            throw new HubException("Thiếu thông tin sân hoặc trận.");
+        return _store.WithCourtLockAsync(courtId, async () =>
+        {
+            if (_store.GetQuyenState(courtId) != null)
+                throw new HubException("Sân đang có lượt quyền.");
+            await using var tx = await _db.Database.BeginTransactionAsync();
+            var active = await _db.Matches.Where(m => m.CourtId == courtId && m.TrangThai == "dang_thi")
+                .Take(2).ToListAsync();
+            if (active.Count > 1) throw new HubException("Sân có nhiều trận đang mở. Hãy kiểm tra lịch.");
+            var current = active.SingleOrDefault();
+            var live = _store.GetMatchState(courtId);
+            // Máy thư ký mất phản hồi rồi yêu cầu mở cùng trận: giữ nguyên đồng hồ và điểm.
+            if (current != null && current.Id == nextId && current.AthleteRedId == redId &&
+                current.AthleteBlueId == blueId && (string?)live?["matchId"] == current.Id.ToString())
+            {
+                await tx.RollbackAsync();
+                await SendCourtSnapshot(courtId);
+                return;
+            }
+            if (current?.Id != expectedId || (string?)live?["matchId"] != expectedId?.ToString()
+                || (string?)live?["matchRunId"] != expectedRunId
+                || (live != null && (string?)live["trangThai"] != "cho_bat_dau"))
+                throw new HubException("Sân đã đổi trận hoặc đã bắt đầu thi đấu.");
+
+            JsonObject? next = null;
+            if (nextId is Guid id)
+            {
+                var match = await _db.Matches.Include(m => m.Event)
+                    .Include(m => m.AthleteRed).ThenInclude(a => a!.Team)
+                    .Include(m => m.AthleteBlue).ThenInclude(a => a!.Team)
+                    .SingleOrDefaultAsync(m => m.Id == id);
+                if (match?.TrangThai != "cho_thi" || match.CourtId != null || match.Event == null ||
+                    match.AthleteRed == null || match.AthleteBlue == null ||
+                    match.AthleteRedId != redId || match.AthleteBlueId != blueId)
+                    throw new HubException("Trận hoặc VĐV đã thay đổi. Hãy kiểm tra lịch.");
+                match.CourtId = courtId;
+                match.TrangThai = "dang_thi";
+                next = InitialMatch(match, await _db.CourtSettings.FindAsync(courtId));
+            }
+            if (current != null)
+            {
+                current.CourtId = null;
+                current.TrangThai = "cho_thi";
+                await _db.MatchLiveSnapshots.Where(s => s.Id == current.Id).ExecuteDeleteAsync();
+            }
+            if (next != null) await LuuSnapshotAsync(next);
+            else await _db.SaveChangesAsync();
+            await tx.CommitAsync();
+
+            _store.ClearMatchState(courtId);
+            _store.SetDangNghiDoiKhang(courtId, next == null);
+            if (next != null)
+            {
+                _store.SetActiveMode(courtId, "doi_khang");
+                _store.SetMatchState(courtId, next);
+            }
+            var group = Clients.Group(GroupName(courtId));
+            await group.SendAsync("CourtSnapshot", courtId, _store.GetSnapshot(courtId));
+            await Clients.All.SendAsync("MatchesChanged");
+        });
+    }
+
+    private static JsonObject InitialMatch(Match match, CourtSettings? settings)
+    {
+        var red = match.AthleteRed!;
+        var blue = match.AthleteBlue!;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var seconds = settings?.ThoiGianHiepGiay ?? 60;
+        return new JsonObject
+        {
+            ["matchId"] = match.Id.ToString(),
+            ["courtId"] = match.CourtId,
+            ["matchRunId"] = Guid.NewGuid().ToString("N"),
+            ["tenNoiDung"] = match.Event!.Ten,
+            ["vong"] = match.Vong,
+            ["tenDo"] = red.HoTen,
+            ["donViDo"] = red.Team?.Ten ?? "",
+            ["anhDo"] = red.AnhDaiDien,
+            ["tenXanh"] = blue.HoTen,
+            ["donViXanh"] = blue.Team?.Ten ?? "",
+            ["anhXanh"] = blue.AnhDaiDien,
+            ["gioiTinhDo"] = red.GioiTinh == GioiTinh.Nam ? "nam" : "nu",
+            ["gioiTinhXanh"] = blue.GioiTinh == GioiTinh.Nam ? "nam" : "nu",
+            ["trangThai"] = "cho_bat_dau",
+            ["hiepHienTai"] = 0,
+            ["tongSoHiep"] = settings?.TongSoHiep ?? 2,
+            ["thoiGianHiepGiay"] = seconds,
+            ["thoiGianNghiGiay"] = settings?.ThoiGianNghiGiay ?? 30,
+            ["thoiGianConLaiGiay"] = (double)seconds,
+            ["capNhatDongHoLuc"] = (double)now,
+            ["hetHiepLuc"] = 0L,
+            ["soTrongTaiCanCo"] = 5,
+            ["diemChinhThucDo"] = 0,
+            ["diemChinhThucXanh"] = 0,
+            ["diemDaChinhTay"] = false,
+            ["nhacNhoDo"] = 0,
+            ["nhacNhoXanh"] = 0,
+            ["soCanhCaoDo"] = 0,
+            ["soCanhCaoXanh"] = 0,
+            ["soCanhCaoHiepDo"] = 0,
+            ["soCanhCaoHiepXanh"] = 0,
+            ["dangGoiYTe"] = null,
+            ["yTeBatDauLuc"] = 0L,
+            ["soLanYTeDo"] = 0,
+            ["soLanYTeXanh"] = 0,
+            ["soLanYTeHiepDo"] = 0,
+            ["soLanYTeHiepXanh"] = 0,
+            ["nguoiThang"] = null,
+            ["capNhatLuc"] = now,
+        };
+    }
+
     // Cấp trạng thái ban đầu khi mở/khôi phục trận. Những lần gọi trùng chỉ
     // nhận lại trạng thái hiện hành, kể cả khi máy gửi còn giữ tỷ số cũ.
     [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
@@ -264,35 +384,35 @@ public class MatchHub : Hub
     [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public Task PatchMatchState(string courtId, string matchId, string? runId, JsonObject changes,
         JsonObject expected, string? scoreAction) => _store.WithCourtLockAsync(courtId, async () =>
-    {
-        var next = CopyCurrentMatch(courtId, matchId, runId);
-        foreach (var field in expected)
-            if (!JsonNode.DeepEquals(next[field.Key], field.Value))
-                throw new HubException("Trạng thái sân vừa thay đổi.");
-        foreach (var field in changes)
         {
-            if (field.Key is "matchId" or "courtId" or "matchRunId" or "pressSessionId" or "diemChinhThucDo" or "diemChinhThucXanh")
-                throw new HubException("Không thể gán trực tiếp tỷ số hoặc mã trận.");
-            next[field.Key] = field.Value?.DeepClone();
-        }
-        switch (scoreAction)
-        {
-            case "restart":
-                next["matchRunId"] = Guid.NewGuid().ToString("N");
-                next["diemChinhThucDo"] = 0;
-                next["diemChinhThucXanh"] = 0;
-                break;
-            case "penaltyDo":
-            case "penaltyXanh":
-                var key = scoreAction == "penaltyDo" ? "diemChinhThucDo" : "diemChinhThucXanh";
-                next[key] = (next[key]?.GetValue<int>() ?? 0) - 2;
-                break;
-            case null: break;
-            default: throw new HubException("Thao tác điểm không hợp lệ.");
-        }
-        await PersistMatchUpdate(courtId, next);
-        await Clients.Group(GroupName(courtId)).SendAsync("MatchStateUpdated", courtId, next);
-    });
+            var next = CopyCurrentMatch(courtId, matchId, runId);
+            foreach (var field in expected)
+                if (!JsonNode.DeepEquals(next[field.Key], field.Value))
+                    throw new HubException("Trạng thái sân vừa thay đổi.");
+            foreach (var field in changes)
+            {
+                if (field.Key is "matchId" or "courtId" or "matchRunId" or "pressSessionId" or "diemChinhThucDo" or "diemChinhThucXanh")
+                    throw new HubException("Không thể gán trực tiếp tỷ số hoặc mã trận.");
+                next[field.Key] = field.Value?.DeepClone();
+            }
+            switch (scoreAction)
+            {
+                case "restart":
+                    next["matchRunId"] = Guid.NewGuid().ToString("N");
+                    next["diemChinhThucDo"] = 0;
+                    next["diemChinhThucXanh"] = 0;
+                    break;
+                case "penaltyDo":
+                case "penaltyXanh":
+                    var key = scoreAction == "penaltyDo" ? "diemChinhThucDo" : "diemChinhThucXanh";
+                    next[key] = (next[key]?.GetValue<int>() ?? 0) - 2;
+                    break;
+                case null: break;
+                default: throw new HubException("Thao tác điểm không hợp lệ.");
+            }
+            await PersistMatchUpdate(courtId, next);
+            await Clients.Group(GroupName(courtId)).SendAsync("MatchStateUpdated", courtId, next);
+        });
 
     [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public async Task<string> ChangeMatchScore(string courtId, string matchId, string? runId,
@@ -320,8 +440,11 @@ public class MatchHub : Hub
             {
                 _db.MatchLogEntries.Add(new MatchLogEntryRecord
                 {
-                    Id = logId, MatchId = matchGuid, Luc = now,
-                    NoiDung = description, MatchTimeLabel = matchTimeLabel,
+                    Id = logId,
+                    MatchId = matchGuid,
+                    Luc = now,
+                    NoiDung = description,
+                    MatchTimeLabel = matchTimeLabel,
                 });
             }
             if (next["trangThai"]?.GetValue<string>() is "da_ket_thuc" or "y_te")
@@ -350,7 +473,10 @@ public class MatchHub : Hub
             {
                 var entry = new LiveCourtStateStore.LogEntry
                 {
-                    Id = logId.ToString(), Luc = now, NoiDung = description, MatchTimeLabel = matchTimeLabel,
+                    Id = logId.ToString(),
+                    Luc = now,
+                    NoiDung = description,
+                    MatchTimeLabel = matchTimeLabel,
                 };
                 _store.AppendLog(courtId, entry);
                 await group.SendAsync("MatchStateUpdated", courtId, next);
@@ -428,25 +554,10 @@ public class MatchHub : Hub
             if (matchIdNode != null && Guid.TryParse(matchIdNode.GetValue<string>(), out var parsedId))
                 matchIdToDelete = parsedId;
 
+            if (matchIdToDelete != null && xoaLuuTru)
+                await _db.MatchLiveSnapshots.Where(m => m.Id == matchIdToDelete).ExecuteDeleteAsync();
             _store.ClearMatchState(courtId);
             await Clients.OthersInGroup(GroupName(courtId)).SendAsync("MatchStateCleared", courtId);
-
-            if (matchIdToDelete != null && xoaLuuTru)
-            {
-                try
-                {
-                    var snapshot = await _db.MatchLiveSnapshots.FindAsync(matchIdToDelete);
-                    if (snapshot != null)
-                    {
-                        _db.MatchLiveSnapshots.Remove(snapshot);
-                        await _db.SaveChangesAsync();
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Xoá snapshot thất bại cho trận {MatchId} tại sân {CourtId} (ClearMatchState)", matchIdToDelete, courtId);
-                }
-            }
         });
     }
     public async Task PublishQuyenState(string courtId, JsonElement quyenState)
@@ -456,17 +567,29 @@ public class MatchHub : Hub
 
         await _store.WithCourtLockAsync(courtId, async () =>
         {
+            if (_store.GetMatchState(courtId) != null || (string?)node["courtId"] != courtId)
+                throw new HubException("Trạng thái sân đã thay đổi.");
+            await using var tx = await _db.Database.BeginTransactionAsync();
+            if (!Guid.TryParse((string?)node["eventId"], out var eventId))
+                throw new HubException("Thiếu nội dung thi.");
+            Guid? athlete = Guid.TryParse((string?)node["athleteId"], out var a) ? a : null;
+            Guid? team = Guid.TryParse((string?)node["teamId"], out var t) ? t : null;
+            var order = await _db.PerformanceOrders.FirstOrDefaultAsync(o =>
+                o.EventId == eventId && o.AthleteId == athlete && o.TeamId == team);
+            if (order == null || (node["orderId"] != null &&
+                (!Guid.TryParse((string?)node["orderId"], out var orderId) || orderId != order.Id)))
+                throw new HubException("Thứ tự thi đã thay đổi. Hãy tải lại danh sách.");
+            if (team.HasValue && order.RosterJson == null && (string?)node["trangThai"] != "cho_bat_dau")
+            {
+                var roster = await _db.Athletes.Where(x => x.TeamId == team &&
+                    x.Registrations.Any(r => r.EventId == eventId)).OrderBy(x => x.HoTen).ThenBy(x => x.Id)
+                    .Select(x => new { hoTen = x.HoTen, namSinh = x.NamSinh }).ToListAsync();
+                order.RosterJson = JsonSerializer.Serialize(roster);
+            }
+            await LuuQuyenSnapshotAsync(node);
+            await tx.CommitAsync();
             _store.SetQuyenState(courtId, node);
             await Clients.OthersInGroup(GroupName(courtId)).SendAsync("QuyenStateUpdated", courtId, quyenState);
-
-            try
-            {
-                await LuuQuyenSnapshotAsync(node);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Lưu snapshot quyền thất bại cho sân {CourtId} (PublishQuyenState)", courtId);
-            }
         });
     }
 
@@ -474,22 +597,9 @@ public class MatchHub : Hub
     {
         await _store.WithCourtLockAsync(courtId, async () =>
         {
+            await _db.QuyenLiveSnapshots.Where(q => q.CourtId == courtId).ExecuteDeleteAsync();
             _store.ClearQuyenState(courtId);
             await Clients.OthersInGroup(GroupName(courtId)).SendAsync("QuyenStateCleared", courtId);
-
-            try
-            {
-                var snapshot = await _db.QuyenLiveSnapshots.FindAsync(courtId);
-                if (snapshot != null)
-                {
-                    _db.QuyenLiveSnapshots.Remove(snapshot);
-                    await _db.SaveChangesAsync();
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Xoá snapshot quyền thất bại cho sân {CourtId} (ClearQuyenState)", courtId);
-            }
         });
     }
 
@@ -512,7 +622,6 @@ public class MatchHub : Hub
         if (mode != "doi_khang" && mode != "quyen") return;
         if (mode == "doi_khang")
         {
-            _store.SetDangNghiDoiKhang(courtId, dangNghi);
             if (dangNghi)
             {
                 await ClearMatchState(courtId);
@@ -524,13 +633,14 @@ public class MatchHub : Hub
         }
         else
         {
-            _store.SetDangNghiQuyen(courtId, dangNghi);
             if (dangNghi)
             {
                 await ClearQuyenState(courtId);
                 await Clients.Caller.SendAsync("QuyenStateCleared", courtId);
             }
         }
+        if (mode == "doi_khang") _store.SetDangNghiDoiKhang(courtId, dangNghi);
+        else _store.SetDangNghiQuyen(courtId, dangNghi);
         await Clients.Group(GroupName(courtId)).SendAsync("CourtRestingUpdated", courtId, mode, dangNghi);
     }
     // Thiết bị còn mở bản cũ chưa gửi kèm mã hiệp/phiên đang thấy trên màn hình.
@@ -589,8 +699,10 @@ public class MatchHub : Hub
 
             pressLog = new LiveCourtStateStore.LogEntry
             {
-                Luc = receivedAt, NoiDung = $"{judgeName} bấm {label} +{points}",
-                GiamDinhId = judgeId.ToString(), MatchTimeLabel = matchTimeLabel,
+                Luc = receivedAt,
+                NoiDung = $"{judgeName} bấm {label} +{points}",
+                GiamDinhId = judgeId.ToString(),
+                MatchTimeLabel = matchTimeLabel,
             };
             StageLog(matchId, pressLog);
             if (window.Points > 0)
@@ -601,7 +713,8 @@ public class MatchHub : Hub
                 updated["capNhatLuc"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 scoreLog = new LiveCourtStateStore.LogEntry
                 {
-                    Luc = DateTimeOffset.UtcNow, MatchTimeLabel = matchTimeLabel,
+                    Luc = DateTimeOffset.UtcNow,
+                    MatchTimeLabel = matchTimeLabel,
                     NoiDung = $"✓ GHI ĐIỂM: {label} +{window.Points} ({window.Votes.Count}/5 trọng tài đồng thuận)",
                 };
                 StageLog(matchId, scoreLog);

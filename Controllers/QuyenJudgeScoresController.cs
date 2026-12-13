@@ -39,11 +39,15 @@ public class QuyenJudgeScoresController : ControllerBase
                 && l.AthleteId == s.AthleteId && l.TeamId == s.TeamId))
             .ToListAsync();
         return Ok(LatestScores(scores).Select(s => new {
-            s.EventId, s.AthleteId, s.TeamId, s.GiamKhaoId, s.Diem
+            s.EventId,
+            s.AthleteId,
+            s.TeamId,
+            s.GiamKhaoId,
+            s.Diem
         }));
     }
 
-    private static IEnumerable<QuyenJudgeScoreDto> LatestScores(List<QuyenJudgeScore> scores)
+    internal static IEnumerable<QuyenJudgeScoreDto> LatestScores(List<QuyenJudgeScore> scores)
     {
         // Bản cũ có thể có nhiều phiếu của một giám định. Giữ phiếu mới
         // nhất khi đọc để tính điểm; các dòng lịch sử vẫn nằm trong DB.

@@ -7,6 +7,7 @@ using VovinamApi.Data;
 using VovinamApi.DTOs;
 using VovinamApi.Hubs;
 using VovinamApi.Models;
+using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
 
@@ -44,8 +45,10 @@ public class MatchesController : ControllerBase
         await using var tx = await _db.Database.BeginTransactionAsync();
         var match = await _db.Matches.FindAsync(id);
         if (match is null) return NotFound();
-        if (dto.TrangThai == "dang_thi" && (match.TrangThai == "da_hoan_thanh"
-            || dto.AthleteRedId != match.AthleteRedId || dto.AthleteBlueId != match.AthleteBlueId))
+        if (match.TrangThai == "da_hoan_thanh" || dto.TrangThai == "da_hoan_thanh"
+            || dto.NguoiThangId != match.NguoiThangId)
+            return Conflict("Hãy dùng thao tác chốt hoặc sửa kết quả để cập nhật cả nhánh đấu.");
+        if (dto.AthleteRedId != match.AthleteRedId || dto.AthleteBlueId != match.AthleteBlueId)
             return Conflict("Trạng thái hoặc VĐV của trận đã thay đổi. Hãy kiểm tra trước khi mở sân.");
 
         // Một lượt mới (kể cả đấu lại) không được phục hồi snapshot của lượt trước
@@ -71,7 +74,19 @@ public class MatchesController : ControllerBase
     }
     [Authorize(Roles = "Admin,BanThuKy")]
     [HttpPut("{id:guid}/finish")]
-    public async Task<ActionResult<MatchDto>> Finish(Guid id, FinishMatchDto dto)
+    public async Task<ActionResult<MatchDto>> Finish(Guid id, FinishMatchDto dto,
+        [FromServices] LiveCourtStateStore store)
+    {
+        if (dto.CourtId is not string courtId) return await FinishCore(id, dto, store);
+        ActionResult<MatchDto> result = Conflict();
+        await store.WithCourtLockAsync(courtId, async () =>
+        {
+            result = await FinishCore(id, dto, store);
+        });
+        return result;
+    }
+
+    private async Task<ActionResult<MatchDto>> FinishCore(Guid id, FinishMatchDto dto, LiveCourtStateStore store)
     {
         if (dto.NguoiThangId == Guid.Empty || string.IsNullOrWhiteSpace(dto.LyDoKetThuc))
             return BadRequest("Cần chọn VĐV thắng và lý do kết thúc.");
@@ -118,13 +133,19 @@ public class MatchesController : ControllerBase
         match.CourtId = null;
         await _db.SaveChangesAsync();
         await tx.CommitAsync();
+        // Giữ bản lưu để xem lại. Máy thư ký có thể mất mạng ngay sau commit.
+        if (dto.CourtId is string courtId && (string?)store.GetMatchState(courtId)?["matchId"] == id.ToString())
+        {
+            store.ClearMatchState(courtId);
+            await _hub.Clients.Group(MatchHub.GroupName(courtId)).SendAsync("MatchStateCleared", courtId);
+        }
         await _hub.Clients.All.SendAsync("MatchesChanged");
         return Ok(ToDto(match));
     }
 
     [Authorize(Roles = "Admin,BanThuKy")]
     [HttpPut("{id:guid}/result-revision")]
-    public async Task<IActionResult> ReviseResult(Guid id, ReviseMatchResultDto dto)
+    public async Task<IActionResult> ReviseResult(Guid id, ReviseMatchResultDto dto, [FromServices] LiveCourtStateStore store)
     {
         var replay = dto.Action == "replay";
         if (dto.Action is not ("edit" or "replay"))
@@ -161,8 +182,8 @@ public class MatchesController : ControllerBase
             var occupant = red ? next.AthleteRedId : next.AthleteBlueId;
             if (next.TrangThai != "cho_thi")
             {
-                if (occupant != dto.WinnerId && !dto.KeepPlayedNextMatch)
-                    return Conflict("Vòng kế tiếp đã bắt đầu. Hãy xem lại và xác nhận giữ nguyên trận đó.");
+                if (occupant != dto.WinnerId)
+                    return Conflict("Vòng kế tiếp đã bắt đầu. Không thể đổi người thi đấu. Hãy xử lý vòng sau trước.");
             }
             else if (occupant != dto.WinnerId)
             {
@@ -173,6 +194,7 @@ public class MatchesController : ControllerBase
             }
         }
 
+        var winnerChanged = match.NguoiThangId != dto.WinnerId;
         match.NguoiThangId = dto.WinnerId;
         match.LyDoKetThuc = dto.Reason;
         if (replay)
@@ -182,6 +204,7 @@ public class MatchesController : ControllerBase
         }
         await _db.SaveChangesAsync();
         await tx.CommitAsync();
+        if (winnerChanged) await ClearSummary(store, match.EventId);
         await _hub.Clients.All.SendAsync("MatchesChanged");
         return NoContent();
     }
@@ -190,7 +213,7 @@ public class MatchesController : ControllerBase
     // nút "Bốc thăm" chỉ hiện cho Admin ở giao diện).
     [Authorize(Roles = "Admin")]
     [HttpPut("by-event/{eventId}")]
-    public async Task<ActionResult<List<MatchDto>>> ReplaceForEvent(Guid eventId, List<MatchUpsertDto> matches)
+    public async Task<ActionResult<List<MatchDto>>> ReplaceForEvent(Guid eventId, List<MatchUpsertDto> matches, [FromServices] LiveCourtStateStore store)
     {
         // Kiểm tra liên kết trước khi thay kết quả bốc thăm hiện có.
         var nextById = new Dictionary<Guid, Guid?>();
@@ -224,7 +247,10 @@ public class MatchesController : ControllerBase
             checkedIds.UnionWith(path);
         }
 
+        await using var tx = await _db.Database.BeginTransactionAsync();
         var old = await _db.Matches.Where(m => m.EventId == eventId).ToListAsync();
+        if (old.Any(m => m.TrangThai == "dang_thi"))
+            return Conflict("Hãy đóng trận đang mở trên sân trước khi bốc thăm lại.");
         _db.Matches.RemoveRange(old);
 
         var created = matches.Select(m => new Match
@@ -244,8 +270,16 @@ public class MatchesController : ControllerBase
         _db.Matches.AddRange(created);
 
         await _db.SaveChangesAsync();
+        await tx.CommitAsync();
+        await ClearSummary(store, eventId);
         await _hub.Clients.All.SendAsync("MatchesChanged");
         return Ok(created.Select(ToDto));
+    }
+
+    private async Task ClearSummary(LiveCourtStateStore store, Guid eventId)
+    {
+        foreach (var (courtId, revision) in store.ClearSummariesForEvent(eventId))
+            await _hub.Clients.Group(MatchHub.GroupName(courtId)).SendAsync("EventSummaryCleared", courtId, revision);
     }
 
     // Dữ liệu đầy đủ cho tính năng "Xem lại trận đã kết thúc" — snapshot
@@ -292,7 +326,7 @@ public class MatchesController : ControllerBase
         return Ok(new { matchState, log });
     }
 
-    private static MatchDto ToDto(Match m) => new()
+    internal static MatchDto ToDto(Match m) => new()
     {
         Id = m.Id,
         EventId = m.EventId,

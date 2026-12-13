@@ -10,5 +10,9 @@ public class PerformanceOrder
     public Guid? TeamId { get; set; } // quyền đồng đội — "đội" = đơn vị, đã đơn giản hóa
     public Team? Team { get; set; }
 
+    public string? RosterJson { get; set; }
+    public string? TieSignature { get; set; }
+    public int? TiePlace { get; set; }
+
     public int ThuTu { get; set; }
 }
