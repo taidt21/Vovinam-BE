@@ -1,0 +1,102 @@
+﻿using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using VovinamApi.Data;
+using VovinamApi.Services;
+
+namespace VovinamApi.Hubs;
+
+public partial class MatchHub : Hub
+{
+    private readonly LiveCourtStateStore _store;
+    private readonly ApplicationDbContext _db;
+    private readonly ILogger<MatchHub> _logger;
+
+    public MatchHub(LiveCourtStateStore store, ApplicationDbContext db, ILogger<MatchHub> logger)
+    {
+        _store = store;
+        _db = db;
+        _logger = logger;
+    }
+
+    public string SyncTournament(string? previousVersion, [FromServices] TournamentResetGate gate)
+        => gate.ConfirmConnection(Context, previousVersion);
+
+    public async Task JoinCourt(string courtId)
+    {
+        await Groups.AddToGroupAsync(Context.ConnectionId, GroupName(courtId));
+
+        await _store.WithCourtLockAsync(courtId, () => SendCourtSnapshot(courtId));
+    }
+
+    // Tổng kết nội dung là state hiển thị độc lập. Không clear MatchState/
+    // QuyenState, không đổi ActiveMode/CourtResting và không đụng auto-next.
+    public async Task PublishEventSummary(string courtId, JsonElement summary)
+    {
+        var node = JsonNode.Parse(summary.GetRawText());
+        if (node == null) return;
+
+        var revision = _store.SetEventSummary(courtId, node);
+        await Clients.Group(GroupName(courtId))
+            .SendAsync("EventSummaryUpdated", courtId, summary, revision);
+    }
+
+    public async Task ClearEventSummary(string courtId)
+    {
+        if (_store.GetEventSummary(courtId) == null) return;
+        var revision = _store.ClearEventSummary(courtId);
+        await Clients.Group(GroupName(courtId))
+            .SendAsync("EventSummaryCleared", courtId, revision);
+    }
+
+    private void EnsureAssignedCourt(string courtId)
+    {
+        var assigned = Context.User?.FindFirst("courtId")?.Value;
+        if (!string.IsNullOrEmpty(assigned) && assigned != courtId)
+            throw new HubException("Tài khoản thư ký được phân công cho sân khác.");
+    }
+
+    // Tab Bàn thư ký đang mở cho sân này ("doi_khang"/"quyen"/null) — quyết
+    // định màn hình trọng tài hiện gì, KHÔNG suy ra từ việc có dữ liệu sống
+    // hay không (dữ liệu có thể chưa kịp tạo dù đã chọn đúng tab).
+    public async Task SetActiveMode(string courtId, string? mode)
+    {
+        await _store.WithCourtLockAsync(courtId, async () =>
+        {
+            if ((mode != "quyen" && _store.GetQuyenState(courtId) != null)
+                || (mode != "doi_khang" && _store.GetMatchState(courtId) != null))
+                throw new HubException("Sân đang có lượt thi khác.");
+            _store.SetActiveMode(courtId, mode);
+            await Clients.Group(GroupName(courtId)).SendAsync("ActiveModeUpdated", courtId, mode);
+        });
+    }
+
+    // BTC bấm "X" gỡ trận/lượt đang chờ ở ĐÚNG 1 bên (doi_khang hoặc
+    // quyen) tại 1 sân — dọn sạch trạng thái sống của đúng bên đó và tạm
+    // ngưng tự động nhận trận/lượt kế tiếp CHO ĐÚNG bên đó, bên còn lại
+    // không bị đụng tới. Bắt đầu thủ công 1 trận/lượt mới (bên tương ứng)
+    // sẽ tự tắt lại cờ này khi mở trận hoặc lượt quyền.
+    public async Task SetCourtResting(string courtId, string mode, bool dangNghi)
+    {
+        if (mode != "doi_khang" && mode != "quyen") return;
+        if (mode == "doi_khang")
+        {
+            if (dangNghi)
+            {
+                await ClearMatchState(courtId);
+                // ClearMatchState broadcast cho OthersInGroup vì các flow cũ
+                // thường tự clear optimistic ở caller. Riêng SetCourtResting
+                // là command authoritative duy nhất nên caller cũng phải nhận clear.
+                await Clients.Caller.SendAsync("MatchStateCleared", courtId);
+            }
+        }
+        else if (dangNghi)
+            throw new HubException("Hãy tải lại trang thư ký trước khi bỏ lượt quyền.");
+        if (mode == "doi_khang") _store.SetDangNghiDoiKhang(courtId, dangNghi);
+        else _store.SetDangNghiQuyen(courtId, dangNghi);
+        await Clients.Group(GroupName(courtId)).SendAsync("CourtRestingUpdated", courtId, mode, dangNghi);
+    }
+    internal static string GroupName(string courtId) => $"court-{courtId}";
+}

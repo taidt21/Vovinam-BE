@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
 using VovinamApi.Models;
+using VovinamApi.Services.Results;
 
 namespace VovinamApi.Controllers;
 
@@ -28,7 +29,7 @@ public class QuyenJudgeScoresController : ControllerBase
     public async Task<ActionResult<List<QuyenJudgeScoreDto>>> GetAll()
     {
         var scores = await _db.QuyenJudgeScores.AsNoTracking().ToListAsync();
-        return Ok(LatestScores(scores));
+        return Ok(ResultMappings.LatestScores(scores));
     }
 
     [HttpGet("locked-results")]
@@ -38,23 +39,13 @@ public class QuyenJudgeScoresController : ControllerBase
             .Where(s => _db.QuyenScoreLocks.Any(l => l.EventId == s.EventId
                 && l.AthleteId == s.AthleteId && l.TeamId == s.TeamId))
             .ToListAsync();
-        return Ok(LatestScores(scores).Select(s => new {
+        return Ok(ResultMappings.LatestScores(scores).Select(s => new {
             s.EventId,
             s.AthleteId,
             s.TeamId,
             s.GiamKhaoId,
             s.Diem
         }));
-    }
-
-    internal static IEnumerable<QuyenJudgeScoreDto> LatestScores(List<QuyenJudgeScore> scores)
-    {
-        // Bản cũ có thể có nhiều phiếu của một giám định. Giữ phiếu mới
-        // nhất khi đọc để tính điểm; các dòng lịch sử vẫn nằm trong DB.
-        var latest = scores.Where(s => !string.IsNullOrWhiteSpace(s.GiamKhaoId))
-            .GroupBy(s => new { s.EventId, s.AthleteId, s.TeamId, s.GiamKhaoId })
-            .Select(g => g.OrderByDescending(s => s.CapNhatLuc).ThenByDescending(s => s.Id).First());
-        return latest.Select(ToDto);
     }
 
     [HttpGet("public")]
@@ -85,7 +76,7 @@ public class QuyenJudgeScoresController : ControllerBase
             && s.AthleteId == athleteId && s.TeamId == teamId && s.GiamKhaoId == giamKhaoId)
             .OrderByDescending(s => s.CapNhatLuc).ThenByDescending(s => s.Id).FirstOrDefaultAsync();
         await tx.CommitAsync();
-        return Ok(new { locked, score = score == null ? null : ToDto(score) });
+        return Ok(new { locked, score = score == null ? null : ResultMappings.ToDto(score) });
     }
 
     private Task NotifyChanged(Guid eventId, Guid? athleteId, Guid? teamId, string kind = "score", string? giamKhaoId = null) =>
@@ -113,7 +104,10 @@ public class QuyenJudgeScoresController : ControllerBase
         {
             var snapshot = await _db.QuyenLiveSnapshots.FindAsync(dto.CourtId);
             var live = snapshot?.ReadPerformance(dto.EventId, dto.AthleteId, dto.TeamId);
-            if (live is null || (long?)live["replayOf"] != dto.ReplayOf || (string?)live["trangThai"] == "cho_bat_dau")
+            // Sau khi bốc thăm lại, cùng VĐV và nội dung vẫn là hai lượt khác nhau.
+            Guid? orderId = Guid.TryParse((string?)live?["orderId"], out var order) ? order : null;
+            if (live is null || orderId != dto.OrderId || (long?)live["replayOf"] != dto.ReplayOf
+                || (string?)live["trangThai"] == "cho_bat_dau")
                 return Conflict("Lượt thi đã thay đổi. Hãy kiểm tra lại trước khi gửi điểm.");
             var status = (string?)live["trangThai"];
             var elapsed = (double?)live["thoiGianDaTroiGiay"] ?? 0;
@@ -161,7 +155,7 @@ public class QuyenJudgeScoresController : ControllerBase
         await _db.SaveChangesAsync();
         await tx.CommitAsync();
         await NotifyChanged(dto.EventId, dto.AthleteId, dto.TeamId, giamKhaoId: dto.GiamKhaoId);
-        return Ok(ToDto(existing));
+        return Ok(ResultMappings.ToDto(existing));
     }
 
     // Danh sách MỌI lượt đang bị khoá — CỐ TÌNH mở công khai (không auth),
@@ -237,17 +231,4 @@ public class QuyenJudgeScoresController : ControllerBase
         if (scores.Count > 0) await NotifyChanged(eventId, athleteId, teamId);
         return NoContent();
     }
-
-    private static QuyenJudgeScoreDto ToDto(QuyenJudgeScore s) => new()
-    {
-        Id = s.Id,
-        EventId = s.EventId,
-        AthleteId = s.AthleteId,
-        TeamId = s.TeamId,
-        GiamKhaoId = s.GiamKhaoId,
-        TenGiamKhao = s.TenGiamKhao,
-        Diem = s.Diem,
-        ChiTietJson = s.ChiTietJson,
-        CapNhatLuc = s.CapNhatLuc,
-    };
 }

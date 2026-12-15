@@ -1,6 +1,14 @@
-@vovinam_backend_HostAddress = http://localhost:2004
+@host = http://localhost:2004
 
-GET {{vovinam_backend_HostAddress}}/weatherforecast/
+GET {{host}}/api/time
 Accept: application/json
 
 ###
+
+GET {{host}}/api/tournament
+Accept: application/json
+
+###
+
+GET {{host}}/api/matches
+Accept: application/json

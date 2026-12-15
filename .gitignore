@@ -36,7 +36,6 @@ bld/
 # Visual Studio 2015/2017 cache/options directory
 .vs/
 # Uncomment if you have tasks that create the project's static files in wwwroot
-wwwroot/
 
 # Visual Studio 2017 auto generated files
 Generated\ Files/
@@ -359,11 +358,12 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
-# App tu sinh JWT key cuc bo neu chua cau hinh qua user-secrets/
-# environment variable -- KHONG duoc commit, moi may tu co key rieng.
 *.local.txt
 
 # Ảnh VĐV tải từ WordPress lúc runtime — không commit vào Git.
 wwwroot/uploads/
 wwwroot/index.html
 wwwroot/assets/
+*.local.txt
+vovinam.db
+vovinam.db-*
