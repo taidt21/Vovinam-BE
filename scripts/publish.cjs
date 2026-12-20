@@ -106,6 +106,8 @@ function install() {
   seedUploads(path.join(backend, 'wwwroot', 'uploads'), path.join(web, 'uploads'));
   for (const entry of entries(staged)) {
     if (/^(wwwroot|logs)$/i.test(entry.name) || /^vovinam\.db($|-)/i.test(entry.name)) continue;
+    // Không thay mật khẩu, khóa JWT hoặc cổng đã cấu hình riêng tại máy chủ.
+    if (/^appsettings(?:\.[^.]+)?\.json$/i.test(entry.name) && fs.existsSync(path.join(output, entry.name))) continue;
     installEntry(path.join(staged, entry.name), path.join(output, entry.name));
   }
   const stagedWeb = path.join(staged, 'wwwroot');

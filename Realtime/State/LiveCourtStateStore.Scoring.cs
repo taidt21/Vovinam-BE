@@ -6,8 +6,11 @@ public partial class LiveCourtStateStore
 {
     // ===== Bấm đèn đối kháng =====
     public sealed record JudgePress(Guid JudgeId, int Points, DateTimeOffset ReceivedAt);
+    public sealed record ScoredAction(DateTimeOffset StartedAt, IReadOnlyList<Guid> JudgeIds);
 
-    public sealed record PressWindow(string SessionId, IReadOnlyList<JudgePress> Votes)
+    // Votes chỉ chứa phiếu cho đòn mới. LastScore dùng để nhận diện phiếu đến sau.
+    public sealed record PressWindow(string SessionId, IReadOnlyList<JudgePress> Votes,
+        ScoredAction? LastScore = null, bool IsSupplemental = false)
     {
         // Với ba trọng tài riêng biệt, ít nhất hai phiếu +2 mới được tính hai điểm.
         public int Points => Votes.Count < 3 ? 0 : (Votes.Count(vote => vote.Points == 2) >= 2 ? 2 : 1);
@@ -20,16 +23,34 @@ public partial class LiveCourtStateStore
     public PressWindow PreviewPress(string courtId, string color, string sessionId, JudgePress press, DateTimeOffset cutoff)
     {
         var votes = new List<JudgePress>(3);
+        ScoredAction? last = null;
         if (_pressWindows.TryGetValue($"{courtId}::{color}", out var previous) && previous.SessionId == sessionId)
+        {
             votes.AddRange(previous.Votes.Where(v => v.ReceivedAt >= cutoff && v.JudgeId != press.JudgeId));
+            if (previous.LastScore is { } scored && scored.StartedAt >= cutoff)
+                last = scored;
+        }
+
+        // GĐ chưa tham gia đòn vừa chốt chỉ bổ sung đèn lần đầu trong cửa sổ cũ.
+        // Giữ nguyên mốc thời gian và các phiếu bấm lại của những người khác.
+        if (last != null && !last.JudgeIds.Contains(press.JudgeId))
+        {
+            var supplemented = last with { JudgeIds = [.. last.JudgeIds, press.JudgeId] };
+            return new PressWindow(sessionId, votes, supplemented, IsSupplemental: true);
+        }
+
         votes.Add(press);
-        return new PressWindow(sessionId, votes);
+        return new PressWindow(sessionId, votes, last);
     }
 
     public void CommitPress(string courtId, string color, PressWindow window)
     {
-        var key = $"{courtId}::{color}";
-        if (window.Points > 0) _pressWindows.TryRemove(key, out _);
-        else _pressWindows[key] = window;
+        if (window.Points > 0)
+        {
+            var scored = new ScoredAction(window.Votes.Min(v => v.ReceivedAt),
+                window.Votes.Select(v => v.JudgeId).ToArray());
+            window = new PressWindow(window.SessionId, [], scored);
+        }
+        _pressWindows[$"{courtId}::{color}"] = window;
     }
 }

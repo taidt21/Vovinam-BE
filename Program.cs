@@ -2,6 +2,12 @@ using VovinamApi.Infrastructure;
 using VovinamApi.Hubs;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
+if (args is ["--backup"])
+{
+    Environment.ExitCode = TournamentBackup.Run();
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 builder.AddTournamentServices();
 builder.AddTournamentAuthentication();

@@ -89,6 +89,8 @@ public partial class MatchHub
             ["matchId"] = match.Id.ToString(),
             ["courtId"] = match.CourtId,
             ["matchRunId"] = Guid.NewGuid().ToString("N"),
+            // Khi mở lại cùng mã trận, không đưa nhật ký lượt cũ lên sân sau khi khởi động lại.
+            ["logFromUtc"] = DateTimeOffset.UtcNow.ToString("O"),
             ["tenNoiDung"] = match.Event!.Ten,
             ["vong"] = match.Vong,
             ["tenDo"] = red.HoTen,
@@ -202,7 +204,7 @@ public partial class MatchHub
                     throw new HubException("Trạng thái sân vừa thay đổi.");
             foreach (var field in changes)
             {
-                if (field.Key is "matchId" or "courtId" or "matchRunId" or "pressSessionId" or "diemChinhThucDo" or "diemChinhThucXanh")
+                if (field.Key is "matchId" or "courtId" or "matchRunId" or "logFromUtc" or "pressSessionId" or "diemChinhThucDo" or "diemChinhThucXanh")
                     throw new HubException("Không thể gán trực tiếp tỷ số hoặc mã trận.");
                 next[field.Key] = field.Value?.DeepClone();
             }
@@ -232,8 +234,10 @@ public partial class MatchHub
     // LẠI bản lưu để tính năng "Xem lại trận đã kết thúc" còn dữ liệu
     // mà đọc, dù RAM của sân đó đã được dọn sạch để nhường cho trận kế
     // tiếp.
+    [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public async Task ClearMatchState(string courtId, bool xoaLuuTru = true)
     {
+        EnsureAssignedCourt(courtId);
         await _store.WithCourtLockAsync(courtId, async () =>
         {
             var matchState = _store.GetMatchState(courtId);

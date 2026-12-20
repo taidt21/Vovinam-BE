@@ -11,17 +11,25 @@ internal static class ServiceRegistration
     {
         var logDir = Path.Combine(AppContext.BaseDirectory, "logs");
         Directory.CreateDirectory(logDir);
-        var logFilePath = Path.Combine(logDir, $"app-{DateTime.Now:yyyy-MM-dd}.log");
-        builder.Logging.AddProvider(new FileLoggerProvider(logFilePath));
+        builder.Logging.AddProvider(new FileLoggerProvider(logDir));
 
         builder.Services.AddSingleton<TournamentResetGate>();
         builder.Services.AddControllers(options => options.Filters.AddService<TournamentResetGate>());
         builder.Services.AddEndpointsApiExplorer();
         builder.Services.AddSwaggerGen();
-        builder.Services.AddSignalR(options => options.AddFilter<TournamentResetGate>());
+        builder.Services.AddSignalR(options =>
+        {
+            // Một điện thoại có thể bấm tiếp trong khi phiếu trước đang chờ ghi.
+            options.MaximumParallelInvocationsPerClient = 8;
+            options.AddFilter<TournamentResetGate>();
+        });
+        builder.Services.AddSingleton<PressJournal>();
+        builder.Services.AddHostedService(provider => provider.GetRequiredService<PressJournal>());
         builder.Services.AddSingleton<LiveCourtStateStore>();
         builder.Services.AddSingleton<ManHinhCongKhaiLauncher>();
 
+        builder.Services.AddScoped<MatchResultService>();
+        builder.Services.AddScoped<QuyenScoreService>();
         builder.Services.AddScoped<ExcelRegistrationImportService>();
         // Tải ảnh VĐV từ URL WordPress về local. Tắt auto-redirect để service
         // tự kiểm tra lại từng URL redirect, tránh redirect vào localhost/private IP.

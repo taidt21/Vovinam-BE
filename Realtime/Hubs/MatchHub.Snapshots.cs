@@ -64,6 +64,24 @@ public partial class MatchHub
         await _db.SaveChangesAsync();
     }
 
+    private async Task RestoreMatchLog(string courtId, Guid matchId, JsonObject snapshot)
+    {
+        // SQLite không sắp xếp được DateTimeOffset. Sắp xếp sau khi đọc như API xem lại.
+        var rows = await _db.MatchLogEntries.AsNoTracking()
+            .Where(entry => entry.MatchId == matchId).ToListAsync();
+        // Snapshot cũ chưa có mốc mở trận. Giữ lịch sử theo mã trận như màn hình xem lại.
+        DateTimeOffset.TryParse((string?)snapshot["logFromUtc"], out var from);
+        _store.RestoreLog(courtId, rows.Where(entry => entry.Luc >= from)
+            .Select(entry => new Services.LiveCourtStateStore.LogEntry
+            {
+                Id = entry.Id.ToString("N"),
+                Luc = entry.Luc,
+                NoiDung = entry.NoiDung,
+                MatchTimeLabel = entry.MatchTimeLabel,
+                GiamDinhId = entry.GiamDinhId,
+            }));
+    }
+
     private async Task SendCourtSnapshot(string courtId)
     {
         // Chưa có gì sống trong RAM cho sân này — kiểm tra xem có đúng 1
@@ -90,6 +108,7 @@ public partial class MatchHub
                     var node = JsonNode.Parse(snapshot.StateJson);
                     if (node is JsonObject restored)
                     {
+                        await RestoreMatchLog(courtId, dangThi.Id, restored);
                         SetPressSession(restored, null);
                         _store.SetMatchState(courtId, restored);
                     }
@@ -102,7 +121,8 @@ public partial class MatchHub
         // không mang trạng thái sống), nên chỉ dựa vào việc CÓ bản snapshot
         // hay không + ActiveMode không phải "doi_khang" (tránh đè lên đúng
         // lúc BTK vừa chủ động chuyển sang đối kháng).
-        if (_store.GetQuyenState(courtId) == null && _store.GetActiveMode(courtId) != "doi_khang")
+        if (_store.GetMatchState(courtId) == null && _store.GetQuyenState(courtId) == null
+            && _store.GetActiveMode(courtId) != "doi_khang")
         {
             var quyenSnapshot = await _db.QuyenLiveSnapshots.FindAsync(courtId);
             if (quyenSnapshot != null)

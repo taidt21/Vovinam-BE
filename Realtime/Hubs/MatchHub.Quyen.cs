@@ -16,8 +16,10 @@ public partial class MatchHub
         && (string?)live["teamId"] == (string?)expected["teamId"]
         && (string?)live["orderId"] == (string?)expected["orderId"];
 
+    [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public async Task PublishQuyenState(string courtId, JsonElement quyenState)
     {
+        EnsureAssignedCourt(courtId);
         if (JsonNode.Parse(quyenState.GetRawText()) is not JsonObject node)
             throw new HubException("Thiếu dữ liệu lượt thi.");
         var expected = node["expected"];
@@ -97,8 +99,10 @@ public partial class MatchHub
         });
     }
 
+    [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public async Task RestWaitingQuyen(string courtId, JsonElement expected)
     {
+        EnsureAssignedCourt(courtId);
         await _store.WithCourtLockAsync(courtId, async () =>
         {
             var snapshot = await _db.QuyenLiveSnapshots.FindAsync(courtId);

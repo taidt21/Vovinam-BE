@@ -5,6 +5,9 @@ namespace VovinamApi.Services;
 
 public partial class LiveCourtStateStore
 {
+    public LiveCourtStateStore(PressJournal presses) => Presses = presses;
+    internal PressJournal Presses { get; }
+
     public class CourtState
     {
         public JsonNode? MatchState { get; set; }
@@ -42,7 +45,15 @@ public partial class LiveCourtStateStore
         _courtLocks.Clear();
     }
 
-    public async Task WithCourtLockAsync(string courtId, Func<Task> action)
+    public Task WithCourtLockAsync(string courtId, Func<Task> action) =>
+        WithLiveCourtLockAsync(courtId, async () =>
+        {
+            await Presses.FlushCourtAsync(courtId);
+            await action();
+        });
+
+    // Chỉ bấm đèn và xem trạng thái được phép đi trước phần ghi SQLite.
+    internal async Task WithLiveCourtLockAsync(string courtId, Func<Task> action)
     {
         var sem = _courtLocks.GetOrAdd(courtId, _ => new SemaphoreSlim(1, 1));
         await sem.WaitAsync();
@@ -68,6 +79,7 @@ public partial class LiveCourtStateStore
         }
         return new
         {
+            pressStorageDelayed = Presses.Delayed,
             matchState = s.MatchState,
             quyenState = s.QuyenState,
             eventSummary,

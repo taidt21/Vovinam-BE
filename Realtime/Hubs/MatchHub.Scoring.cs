@@ -92,99 +92,133 @@ public partial class MatchHub
             return "Lượt bấm không hợp lệ.";
 
         var receivedAt = DateTimeOffset.UtcNow;
+        if (CurrentPressState(courtId, matchId, round, sessionId) == null) return InactiveSession;
+        if (_store.ComputeRemainingSeconds(courtId) is not > 0) return ExpiredPress;
+
+        // Giữ thứ tự chấm ngay khi nhận phiếu. Đọc và phát đèn không chờ
+        // lượt ghi của sân. Không dùng chung DbContext cho hai tác vụ song song.
+        var validated = new TaskCompletionSource<(string Name, double Seconds)?>(TaskCreationOptions.RunContinuationsAsynchronously);
         string? rejection = null;
-        await _store.WithCourtLockAsync(courtId, async () =>
+        var scoring = _store.WithLiveCourtLockAsync(courtId, async () =>
         {
-            rejection = await AcceptPressAsync(courtId, matchId, round, sessionId, judgeId,
-                color, points, matchTimeLabel, receivedAt);
+            if (await validated.Task is { } vote)
+                rejection = await AcceptPressAsync(courtId, matchId, round, sessionId, judgeId,
+                    color, points, matchTimeLabel, receivedAt, vote.Name, vote.Seconds);
         });
+
+        try
+        {
+            // SQLite WAL cho phép đọc khi một giao dịch khác đang ghi.
+            var judge = await _db.TrongTais
+                .Where(j => j.Id == judgeId && j.CourtId == courtId && j.ThuTuGiamDinh != null)
+                .Select(j => new
+                {
+                    j.HoTen,
+                    Seconds = _db.Tournaments.OrderBy(t => t.Id)
+                        .Select(t => (double?)t.CuaSoDongThuanGiay).FirstOrDefault() ?? 1.5,
+                    Active = _db.Matches.Any(m => m.Id == matchId && m.CourtId == courtId && m.TrangThai == "dang_thi")
+                }).FirstOrDefaultAsync();
+            if (judge == null) return UnassignedJudge;
+            if (!judge.Active || CurrentPressState(courtId, matchId, round, sessionId) == null) return InactiveSession;
+            if (_store.ComputeRemainingSeconds(courtId) is not > 0) return ExpiredPress;
+
+            // Phát đèn ngay. Phiếu hợp lệ đi vào bộ đếm của sân theo thứ tự đã giữ.
+            var light = BroadcastLightAsync(courtId, judgeId, judge.HoTen, color, points, receivedAt);
+            validated.SetResult((judge.HoTen, judge.Seconds));
+            await light;
+        }
+        finally
+        {
+            // Luôn trả lượt cho sân kể cả khi truy vấn lỗi hoặc phiếu không hợp lệ.
+            validated.TrySetResult(null);
+            await scoring;
+        }
         return rejection;
     }
 
-    private async Task<string?> AcceptPressAsync(string courtId, Guid matchId, int round, string sessionId,
-        Guid judgeId, string color, int points, string? matchTimeLabel, DateTimeOffset receivedAt)
+    private const string InactiveSession = "Trận đã dừng hoặc đổi hiệp. Lượt bấm cũ đã được bỏ qua.";
+    private const string UnassignedJudge = "Bạn chưa được xếp vị trí giám định trên sân này.";
+    private const string ExpiredPress = "Đồng hồ đã hết giờ hoặc chưa sẵn sàng, lượt bấm chưa được tính.";
+
+    private JsonObject? CurrentPressState(string courtId, Guid matchId, int round, string sessionId)
     {
         var state = _store.GetMatchState(courtId) as JsonObject;
-        if (state == null || state["trangThai"]?.GetValue<string>() != "dang_thi" ||
-            state["matchId"]?.GetValue<string>() != matchId.ToString() ||
-            state["hiepHienTai"]?.GetValue<int>() != round ||
-            state["pressSessionId"]?.GetValue<string>() != sessionId)
-            return "Trận đã dừng hoặc đổi hiệp. Lượt bấm cũ đã được bỏ qua.";
+        return state != null && state["trangThai"]?.GetValue<string>() == "dang_thi" &&
+            state["matchId"]?.GetValue<string>() == matchId.ToString() &&
+            state["hiepHienTai"]?.GetValue<int>() == round &&
+            state["pressSessionId"]?.GetValue<string>() == sessionId ? state : null;
+    }
 
-        const string expired = "Đồng hồ đã hết giờ hoặc chưa sẵn sàng, lượt bấm chưa được tính.";
+    private async Task BroadcastLightAsync(string courtId, Guid judgeId, string name, string color,
+        int points, DateTimeOffset receivedAt)
+    {
+        try
+        {
+            await Clients.OthersInGroup(GroupName(courtId)).SendAsync("LightPressed", courtId,
+                judgeId.ToString(), name, color, points, receivedAt);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Không phát được đèn sân {CourtId}, vẫn xử lý phiếu", courtId);
+        }
+    }
+
+    private async Task<string?> AcceptPressAsync(string courtId, Guid matchId, int round, string sessionId,
+        Guid judgeId, string color, int points, string? matchTimeLabel, DateTimeOffset receivedAt,
+        string judgeName, double seconds)
+    {
+        var state = CurrentPressState(courtId, matchId, round, sessionId);
+        if (state == null) return InactiveSession;
+        if (_store.ComputeRemainingSeconds(courtId) is not > 0) return ExpiredPress;
+        var duration = TimeSpan.FromSeconds(seconds);
+        if (receivedAt < DateTimeOffset.UtcNow - duration) return "Lượt bấm đã quá thời gian đồng thuận.";
+
         var label = color == "do" ? "Đỏ" : "Xanh";
-        LiveCourtStateStore.PressWindow window;
-        LiveCourtStateStore.LogEntry pressLog;
+        var window = _store.PreviewPress(courtId, color, sessionId,
+            new LiveCourtStateStore.JudgePress(judgeId, points, receivedAt), receivedAt - duration);
+        var pressLog = new LiveCourtStateStore.LogEntry
+        {
+            Luc = receivedAt,
+            NoiDung = $"{judgeName} bấm {label} +{points}" +
+                (window.IsSupplemental ? $" (bổ sung cho đòn đã chốt, {window.LastScore!.JudgeIds.Count}/5)" : ""),
+            GiamDinhId = judgeId.ToString(),
+            MatchTimeLabel = matchTimeLabel,
+        };
+
         LiveCourtStateStore.LogEntry? scoreLog = null;
         JsonObject? updated = null;
-        string judgeName;
-        await using (var tx = await _db.Database.BeginTransactionAsync())
+        if (window.Points > 0)
         {
-            var active = await _db.Matches.AnyAsync(m => m.Id == matchId && m.CourtId == courtId && m.TrangThai == "dang_thi");
-            if (!active) return "Trận không còn thi đấu trên sân này.";
-            var name = await _db.TrongTais.Where(j => j.Id == judgeId && j.CourtId == courtId && j.ThuTuGiamDinh != null)
-                .Select(j => j.HoTen).FirstOrDefaultAsync();
-            if (name == null) return "Bạn chưa được xếp vị trí giám định trên sân này.";
-            judgeName = name;
-            var seconds = await _db.Tournaments.OrderBy(t => t.Id)
-                .Select(t => (double?)t.CuaSoDongThuanGiay).FirstOrDefaultAsync() ?? 1.5;
-
-            if (_store.ComputeRemainingSeconds(courtId) is not > 0) return expired;
-            var cutoff = DateTimeOffset.UtcNow - TimeSpan.FromSeconds(seconds);
-            if (receivedAt < cutoff) return "Lượt bấm đã quá thời gian đồng thuận.";
-            window = _store.PreviewPress(courtId, color, sessionId,
-                new LiveCourtStateStore.JudgePress(judgeId, points, receivedAt), cutoff);
-
-            pressLog = new LiveCourtStateStore.LogEntry
+            updated = (JsonObject)state.DeepClone();
+            var key = color == "do" ? "diemChinhThucDo" : "diemChinhThucXanh";
+            updated[key] = (updated[key]?.GetValue<int>() ?? 0) + window.Points;
+            updated["capNhatLuc"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            scoreLog = new LiveCourtStateStore.LogEntry
             {
-                Luc = receivedAt,
-                NoiDung = $"{judgeName} bấm {label} +{points}",
-                GiamDinhId = judgeId.ToString(),
+                Luc = DateTimeOffset.UtcNow,
                 MatchTimeLabel = matchTimeLabel,
+                NoiDung = $"✓ GHI ĐIỂM: {label} +{window.Points} ({window.Votes.Count}/5 trọng tài đồng thuận)",
             };
-            StageLog(matchId, pressLog);
-            if (window.Points > 0)
-            {
-                updated = (JsonObject)state.DeepClone();
-                var key = color == "do" ? "diemChinhThucDo" : "diemChinhThucXanh";
-                updated[key] = (updated[key]?.GetValue<int>() ?? 0) + window.Points;
-                updated["capNhatLuc"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                scoreLog = new LiveCourtStateStore.LogEntry
-                {
-                    Luc = DateTimeOffset.UtcNow,
-                    MatchTimeLabel = matchTimeLabel,
-                    NoiDung = $"✓ GHI ĐIỂM: {label} +{window.Points} ({window.Votes.Count}/5 trọng tài đồng thuận)",
-                };
-                StageLog(matchId, scoreLog);
-                await LuuSnapshotAsync(updated); // cùng DbContext với cả hai dòng nhật ký
-            }
-            else
-            {
-                await _db.SaveChangesAsync();
-            }
-            // Việc ghi SQLite có thể phải chờ. Nếu hiệp hết giờ trong lúc đó,
-            // Dispose transaction sẽ hủy cả phiếu, snapshot và nhật ký vừa ghi.
-            if (_store.ComputeRemainingSeconds(courtId) is not > 0) return expired;
-            await tx.CommitAsync();
         }
 
-        _store.CommitPress(courtId, color, window);
-        _store.AppendLog(courtId, pressLog);
-        if (updated != null && scoreLog != null)
+        // Chốt theo thời điểm nhận phiếu, không loại phiếu do SQLite ghi xong sau còi.
+        var entry = new PressJournal.Entry(courtId, matchId, (string?)state["matchRunId"],
+            updated?.ToJsonString(), pressLog, scoreLog);
+        await _store.Presses.PublishAsync(entry, async () =>
         {
-            _store.SetMatchState(courtId, updated);
-            _store.AppendLog(courtId, scoreLog);
-        }
-
-        var group = Clients.Group(GroupName(courtId));
-        await Clients.OthersInGroup(GroupName(courtId)).SendAsync("LightPressed", courtId, judgeId.ToString(), judgeName, color, points, receivedAt);
-        await group.SendAsync("LogEntryAdded", courtId, pressLog);
-        if (updated != null && scoreLog != null)
-        {
-            await group.SendAsync("MatchStateUpdated", courtId, updated);
-            await group.SendAsync("ConsensusScored", courtId, color, window.Points, window.Votes.Count, receivedAt);
-            await group.SendAsync("LogEntryAdded", courtId, scoreLog);
-        }
+            _store.CommitPress(courtId, color, window);
+            _store.AppendLog(courtId, pressLog);
+            var group = Clients.Group(GroupName(courtId));
+            if (updated != null && scoreLog != null)
+            {
+                _store.SetMatchState(courtId, updated);
+                _store.AppendLog(courtId, scoreLog);
+                await group.SendAsync("MatchStateUpdated", courtId, updated);
+                await group.SendAsync("ConsensusScored", courtId, color, window.Points, window.Votes.Count, receivedAt);
+            }
+            await group.SendAsync("LogEntryAdded", courtId, pressLog);
+            if (scoreLog != null) await group.SendAsync("LogEntryAdded", courtId, scoreLog);
+        });
         return null;
     }
 

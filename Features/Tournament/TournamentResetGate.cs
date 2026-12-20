@@ -91,7 +91,23 @@ public sealed class TournamentResetGate : IAsyncActionFilter, IHubFilter
         finally { Leave(); }
     }
 
+    // Chỉ các lượt bấm đối kháng được đi song song. Giữ thứ tự lệnh điều hành
+    // trên từng kết nối như mặc định của SignalR, kể cả khi đồng bộ lại giải.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, SemaphoreSlim> _commands = new();
+
     public async ValueTask<object?> InvokeMethodAsync(
+        HubInvocationContext context, Func<HubInvocationContext, ValueTask<object?>> next)
+    {
+        if (context.HubMethodName == nameof(MatchHub.PressLightForRound))
+            return await InvokeForTournamentAsync(context, next);
+
+        var gate = _commands.GetValue(context.Context.Items, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync();
+        try { return await InvokeForTournamentAsync(context, next); }
+        finally { gate.Release(); }
+    }
+
+    private async ValueTask<object?> InvokeForTournamentAsync(
         HubInvocationContext context, Func<HubInvocationContext, ValueTask<object?>> next)
     {
         if (context.HubMethodName == nameof(MatchHub.SyncTournament)) return await next(context);

@@ -31,8 +31,10 @@ public partial class MatchHub
         });
     }
 
+    [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public async Task<string> GhiLogDieuChinhDiem(string courtId, string noiDung, string? matchTimeLabel = null)
     {
+        EnsureAssignedCourt(courtId);
         var log = _store.AddLog(courtId, noiDung, matchTimeLabel: matchTimeLabel);
         await Clients.Group(GroupName(courtId)).SendAsync("LogEntryAdded", courtId, log);
 
@@ -54,8 +56,10 @@ public partial class MatchHub
     // bị dọn do quá 300 dòng, hoặc trận đã reset) — không có gì để báo
     // lỗi, phía điểm số vẫn đã tự lùi lại đúng rồi (frontend tự xử lý
     // riêng phần đó, không phụ thuộc kết quả gọi này).
+    [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public async Task XoaLogDieuChinhDiem(string courtId, string id)
     {
+        EnsureAssignedCourt(courtId);
         if (_store.RemoveLog(courtId, id))
         {
             await Clients.Group(GroupName(courtId)).SendAsync("LogEntryRemoved", courtId, id);

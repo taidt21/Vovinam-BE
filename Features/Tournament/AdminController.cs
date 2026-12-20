@@ -45,6 +45,8 @@ public class AdminController : ControllerBase
         try
         {
             await drained;
+            if (courts.Presses.HasPending)
+                return Conflict("Còn phiếu đang lưu. Vui lòng chờ đồng bộ xong trước khi đặt lại giải.");
             await DeleteTournamentData();
             courts.ClearTournament();
             version = gate.AdvanceVersion();

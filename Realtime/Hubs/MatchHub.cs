@@ -28,13 +28,15 @@ public partial class MatchHub : Hub
     {
         await Groups.AddToGroupAsync(Context.ConnectionId, GroupName(courtId));
 
-        await _store.WithCourtLockAsync(courtId, () => SendCourtSnapshot(courtId));
+        await _store.WithLiveCourtLockAsync(courtId, () => SendCourtSnapshot(courtId));
     }
 
     // Tổng kết nội dung là state hiển thị độc lập. Không clear MatchState/
     // QuyenState, không đổi ActiveMode/CourtResting và không đụng auto-next.
+    [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public async Task PublishEventSummary(string courtId, JsonElement summary)
     {
+        EnsureAssignedCourt(courtId);
         var node = JsonNode.Parse(summary.GetRawText());
         if (node == null) return;
 
@@ -43,8 +45,10 @@ public partial class MatchHub : Hub
             .SendAsync("EventSummaryUpdated", courtId, summary, revision);
     }
 
+    [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public async Task ClearEventSummary(string courtId)
     {
+        EnsureAssignedCourt(courtId);
         if (_store.GetEventSummary(courtId) == null) return;
         var revision = _store.ClearEventSummary(courtId);
         await Clients.Group(GroupName(courtId))
@@ -61,8 +65,10 @@ public partial class MatchHub : Hub
     // Tab Bàn thư ký đang mở cho sân này ("doi_khang"/"quyen"/null) — quyết
     // định màn hình trọng tài hiện gì, KHÔNG suy ra từ việc có dữ liệu sống
     // hay không (dữ liệu có thể chưa kịp tạo dù đã chọn đúng tab).
+    [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public async Task SetActiveMode(string courtId, string? mode)
     {
+        EnsureAssignedCourt(courtId);
         await _store.WithCourtLockAsync(courtId, async () =>
         {
             if ((mode != "quyen" && _store.GetQuyenState(courtId) != null)
@@ -78,8 +84,10 @@ public partial class MatchHub : Hub
     // ngưng tự động nhận trận/lượt kế tiếp CHO ĐÚNG bên đó, bên còn lại
     // không bị đụng tới. Bắt đầu thủ công 1 trận/lượt mới (bên tương ứng)
     // sẽ tự tắt lại cờ này khi mở trận hoặc lượt quyền.
+    [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public async Task SetCourtResting(string courtId, string mode, bool dangNghi)
     {
+        EnsureAssignedCourt(courtId);
         if (mode != "doi_khang" && mode != "quyen") return;
         if (mode == "doi_khang")
         {

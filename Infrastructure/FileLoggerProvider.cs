@@ -4,15 +4,15 @@ namespace VovinamApi.Infrastructure;
 // (Serilog/NLog...) để khỏi phải thêm gói mới chỉ vì mỗi việc ghi log.
 // Chỉ ghi từ Warning trở lên, tránh log Information dồn dập làm đầy ổ
 // đĩa qua nhiều ngày thi đấu.
-sealed class FileLoggerProvider(string filePath) : ILoggerProvider
+sealed class FileLoggerProvider(string logDir) : ILoggerProvider
 {
     private readonly object _writeLock = new();
 
-    public ILogger CreateLogger(string categoryName) => new FileLogger(categoryName, filePath, _writeLock);
+    public ILogger CreateLogger(string categoryName) => new FileLogger(categoryName, logDir, _writeLock);
 
     public void Dispose() { }
 
-    private sealed class FileLogger(string category, string filePath, object writeLock) : ILogger
+    private sealed class FileLogger(string category, string logDir, object writeLock) : ILogger
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
@@ -26,13 +26,14 @@ sealed class FileLoggerProvider(string filePath) : ILoggerProvider
             Func<TState, Exception?, string> formatter)
         {
             if (!IsEnabled(logLevel)) return;
-            var line = $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss} [{logLevel}] {category}: {formatter(state, exception)}";
+            var now = DateTimeOffset.Now;
+            var line = $"{now:yyyy-MM-dd HH:mm:ss} [{logLevel}] {category}: {formatter(state, exception)}";
             if (exception != null) line += Environment.NewLine + exception;
             lock (writeLock)
             {
                 try
                 {
-                    File.AppendAllText(filePath, line + Environment.NewLine);
+                    File.AppendAllText(Path.Combine(logDir, $"app-{now:yyyy-MM-dd}.log"), line + Environment.NewLine);
                 }
                 catch
                 {

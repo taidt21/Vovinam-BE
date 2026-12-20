@@ -1,0 +1,173 @@
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+using VovinamApi.Data;
+using VovinamApi.DTOs;
+using VovinamApi.Hubs;
+using VovinamApi.Models;
+using VovinamApi.Services.Results;
+
+namespace VovinamApi.Services;
+
+public sealed class QuyenScoreService(ApplicationDbContext db, IHubContext<MatchHub> hub)
+{
+    internal async Task<IEnumerable<QuyenJudgeScoreDto>> GetAll()
+    {
+        var scores = await db.QuyenJudgeScores.AsNoTracking().ToListAsync();
+        return ResultMappings.LatestScores(scores);
+    }
+
+    internal sealed record LockedScore(Guid EventId, Guid? AthleteId, Guid? TeamId, string GiamKhaoId, decimal Diem);
+    internal sealed record PublicScore(string GiamKhaoId, decimal? Diem);
+    internal sealed record PublicView(bool Locked, IEnumerable<PublicScore> Scores);
+    internal sealed record JudgeView(bool Locked, QuyenJudgeScoreDto? Score);
+
+    internal async Task<IEnumerable<LockedScore>> GetLockedResults()
+    {
+        var scores = await db.QuyenJudgeScores.AsNoTracking()
+            .Where(s => db.QuyenScoreLocks.Any(l => l.EventId == s.EventId
+                && l.AthleteId == s.AthleteId && l.TeamId == s.TeamId))
+            .ToListAsync();
+        return ResultMappings.LatestScores(scores).Select(s => new LockedScore(
+            s.EventId, s.AthleteId, s.TeamId, s.GiamKhaoId, s.Diem));
+    }
+
+    internal async Task<PublicView> GetPublic(Guid eventId, Guid? athleteId, Guid? teamId)
+    {
+        // Cùng một snapshot SQLite để trạng thái khóa khớp với các phiếu trả về.
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var locked = await db.QuyenScoreLocks.AnyAsync(l =>
+            l.EventId == eventId && l.AthleteId == athleteId && l.TeamId == teamId);
+        var rows = await db.QuyenJudgeScores.AsNoTracking()
+            .Where(s => s.EventId == eventId && s.AthleteId == athleteId && s.TeamId == teamId)
+            .OrderByDescending(s => s.CapNhatLuc).ThenByDescending(s => s.Id)
+            .Select(s => new PublicScore(s.GiamKhaoId, locked ? (decimal?)s.Diem : null))
+            .ToListAsync();
+        await tx.CommitAsync();
+        return new PublicView(locked, rows.Where(s => !string.IsNullOrWhiteSpace(s.GiamKhaoId))
+            .DistinctBy(s => s.GiamKhaoId));
+    }
+
+    internal async Task<JudgeView> GetJudge(Guid eventId, Guid? athleteId,
+        Guid? teamId, string giamKhaoId)
+    {
+        // Đọc khóa và phiếu của đúng giám định tại cùng một thời điểm.
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var locked = await db.QuyenScoreLocks.AnyAsync(l =>
+            l.EventId == eventId && l.AthleteId == athleteId && l.TeamId == teamId);
+        var score = await db.QuyenJudgeScores.AsNoTracking().Where(s => s.EventId == eventId
+            && s.AthleteId == athleteId && s.TeamId == teamId && s.GiamKhaoId == giamKhaoId)
+            .OrderByDescending(s => s.CapNhatLuc).ThenByDescending(s => s.Id).FirstOrDefaultAsync();
+        await tx.CommitAsync();
+        return new JudgeView(locked, score == null ? null : ResultMappings.ToDto(score));
+    }
+
+    private Task NotifyChanged(Guid eventId, Guid? athleteId, Guid? teamId, string kind = "score", string? giamKhaoId = null) =>
+        hub.Clients.All.SendAsync("QuyenScoresChanged", new { eventId, athleteId, teamId, kind, giamKhaoId });
+
+    internal async Task<CommandResult<QuyenJudgeScoreDto>> Upsert(QuyenJudgeScoreUpsertDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.GiamKhaoId))
+            return CommandResult<QuyenJudgeScoreDto>.Invalid("Thiếu mã giám định.");
+        await using var tx = await db.Database.BeginTransactionAsync();
+        if (string.IsNullOrWhiteSpace(dto.CourtId)) return CommandResult<QuyenJudgeScoreDto>.Invalid("Thiếu mã sân của lượt thi.");
+        var snapshot = await db.QuyenLiveSnapshots.FindAsync(dto.CourtId);
+        var live = snapshot?.ReadPerformance(dto.EventId, dto.AthleteId, dto.TeamId);
+        var error = QuyenScoreRules.CheckTurn(live, dto, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        if (error != null) return CommandResult<QuyenJudgeScoreDto>.Conflict(error);
+        var daKhoa = await db.QuyenScoreLocks.AnyAsync(l =>
+            l.EventId == dto.EventId && l.AthleteId == dto.AthleteId && l.TeamId == dto.TeamId);
+        if (daKhoa)
+            return CommandResult<QuyenJudgeScoreDto>.Conflict("Điểm của lượt này đã bị Bàn thư ký khoá, không thể gửi/sửa thêm.");
+
+        var existing = await db.QuyenJudgeScores.Where(s =>
+            s.EventId == dto.EventId &&
+            s.AthleteId == dto.AthleteId &&
+            s.TeamId == dto.TeamId &&
+            s.GiamKhaoId == dto.GiamKhaoId)
+            .OrderByDescending(s => s.CapNhatLuc).ThenByDescending(s => s.Id).FirstOrDefaultAsync();
+
+        if (existing != null)
+        {
+            existing.Diem = dto.Diem;
+            existing.TenGiamKhao = dto.TenGiamKhao;
+            existing.ChiTietJson = dto.ChiTietJson;
+            existing.CapNhatLuc = DateTime.UtcNow;
+        }
+        else
+        {
+            existing = new QuyenJudgeScore
+            {
+                Id = Guid.NewGuid(),
+                EventId = dto.EventId,
+                AthleteId = dto.AthleteId,
+                TeamId = dto.TeamId,
+                GiamKhaoId = dto.GiamKhaoId,
+                TenGiamKhao = dto.TenGiamKhao,
+                Diem = dto.Diem,
+                ChiTietJson = dto.ChiTietJson,
+                CapNhatLuc = DateTime.UtcNow,
+            };
+            db.QuyenJudgeScores.Add(existing);
+        }
+
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+        await NotifyChanged(dto.EventId, dto.AthleteId, dto.TeamId, giamKhaoId: dto.GiamKhaoId);
+        return CommandResult<QuyenJudgeScoreDto>.Success(ResultMappings.ToDto(existing));
+    }
+
+    internal async Task<IEnumerable<QuyenScoreLockDto>> GetLocks()
+    {
+        var locks = await db.QuyenScoreLocks.ToListAsync();
+        return locks.Select(l => new QuyenScoreLockDto
+        {
+            EventId = l.EventId,
+            AthleteId = l.AthleteId,
+            TeamId = l.TeamId,
+        });
+    }
+
+    internal async Task<CommandResult<bool>> Lock(QuyenScoreLockDto dto)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var existing = await db.QuyenScoreLocks.FirstOrDefaultAsync(l =>
+            l.EventId == dto.EventId && l.AthleteId == dto.AthleteId && l.TeamId == dto.TeamId);
+        if (existing == null)
+        {
+            var judgeCount = await db.QuyenJudgeScores.Where(s => s.EventId == dto.EventId
+                && s.AthleteId == dto.AthleteId && s.TeamId == dto.TeamId && s.GiamKhaoId.Trim() != "")
+                .Select(s => s.GiamKhaoId).Distinct().CountAsync();
+            if (judgeCount != 5) return CommandResult<bool>.Conflict("Cần đủ điểm của đúng 5 giám định để khoá.");
+            db.QuyenScoreLocks.Add(new QuyenScoreLock
+            {
+                Id = Guid.NewGuid(),
+                EventId = dto.EventId,
+                AthleteId = dto.AthleteId,
+                TeamId = dto.TeamId,
+                KhoaLuc = DateTimeOffset.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+        await tx.CommitAsync();
+        if (existing == null) await NotifyChanged(dto.EventId, dto.AthleteId, dto.TeamId, "lock");
+        return CommandResult<bool>.Success(existing == null);
+    }
+
+    internal async Task Unlock(
+        Guid eventId, Guid? athleteId, Guid? teamId)
+    {
+        var removed = await db.QuyenScoreLocks.Where(l => l.EventId == eventId
+            && l.AthleteId == athleteId && l.TeamId == teamId).ExecuteDeleteAsync();
+        if (removed > 0) await NotifyChanged(eventId, athleteId, teamId, "lock");
+    }
+
+    internal async Task DeleteForPerformance(
+        Guid eventId, Guid? athleteId, Guid? teamId)
+    {
+        var scores = await db.QuyenJudgeScores.Where(s =>
+            s.EventId == eventId && s.AthleteId == athleteId && s.TeamId == teamId).ToListAsync();
+        db.QuyenJudgeScores.RemoveRange(scores);
+        await db.SaveChangesAsync();
+        if (scores.Count > 0) await NotifyChanged(eventId, athleteId, teamId);
+    }
+}

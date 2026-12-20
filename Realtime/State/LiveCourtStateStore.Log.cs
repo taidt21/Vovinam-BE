@@ -27,7 +27,26 @@ public partial class LiveCourtStateStore
     private readonly ConcurrentDictionary<string, List<LogEntry>> _logs = new();
 
     // ===== Log thời gian thực =====
-    public List<LogEntry> GetLog(string courtId) => _logs.GetOrAdd(courtId, _ => new List<LogEntry>());
+    private const int MaxLogEntries = 300;
+
+    // SignalR có thể tuần tự hoá sau khi thao tác khác vừa sửa danh sách.
+    public List<LogEntry> GetLog(string courtId)
+    {
+        var log = _logs.GetOrAdd(courtId, _ => new List<LogEntry>());
+        lock (log) return log.ToList();
+    }
+
+    internal void RestoreLog(string courtId, IEnumerable<LogEntry> history)
+    {
+        var log = _logs.GetOrAdd(courtId, _ => new List<LogEntry>());
+        lock (log)
+        {
+            var entries = history.Concat(log).DistinctBy(x => x.Id)
+                .OrderBy(x => x.Luc).TakeLast(MaxLogEntries).ToArray();
+            log.Clear();
+            log.AddRange(entries);
+        }
+    }
 
     public LogEntry AddLog(string courtId, string noiDung, string? giamDinhId = null, string? matchTimeLabel = null)
     {
@@ -52,7 +71,7 @@ public partial class LiveCourtStateStore
         lock (log)
         {
             log.Add(entry);
-            if (log.Count > 300) log.RemoveAt(0); // chặn phình vô hạn nếu quên clear giữa các trận
+            if (log.Count > MaxLogEntries) log.RemoveAt(0); // chặn phình vô hạn nếu quên clear giữa các trận
         }
     }
 
@@ -66,7 +85,8 @@ public partial class LiveCourtStateStore
         if (!_logs.TryGetValue(courtId, out var log)) return false;
         lock (log)
         {
-            return log.RemoveAll(e => e.Id == id) > 0;
+            return log.RemoveAll(e => e.Id == id || (Guid.TryParse(e.Id, out var stored)
+                && Guid.TryParse(id, out var requested) && stored == requested)) > 0;
         }
     }
 }
