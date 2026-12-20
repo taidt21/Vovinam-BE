@@ -171,6 +171,10 @@ public partial class MatchHub
     // bắt đầu một phiên chấm mới, kể cả với snapshot từ phiên bản cũ.
     private static void SetPressSession(JsonObject next, JsonNode? previous)
     {
+        // Xét cả khi tiếp tục, trừ điểm hoặc khôi phục bản lưu cũ. Không tự kết
+        // thúc lại khi thư ký chọn "Bấm nhầm, chọn lại" và đang sửa ở trạng thái tạm dừng.
+        if ((string?)next["trangThai"] == "dang_thi")
+            ApplyScoreWin(next);
         if (next["trangThai"]?.GetValue<string>() != "dang_thi")
         {
             next.Remove("pressSessionId");
@@ -202,6 +206,14 @@ public partial class MatchHub
             foreach (var field in expected)
                 if (!JsonNode.DeepEquals(next[field.Key], field.Value))
                     throw new HubException("Trạng thái sân vừa thay đổi.");
+            if ((string?)next["trangThai"] == "da_ket_thuc" && scoreAction != "restart")
+            {
+                // Chỉ mở lại qua thao tác chọn lại của thư ký, luôn về tạm dừng.
+                if (scoreAction != null || (string?)changes["trangThai"] != "tam_dung" ||
+                    (string?)expected["trangThai"] != "da_ket_thuc" ||
+                    !changes.ContainsKey("nguoiThang") || changes["nguoiThang"] != null)
+                    throw new HubException("Trận đã kết thúc. Hãy chọn lại trước khi điều chỉnh.");
+            }
             foreach (var field in changes)
             {
                 if (field.Key is "matchId" or "courtId" or "matchRunId" or "logFromUtc" or "pressSessionId" or "diemChinhThucDo" or "diemChinhThucXanh")

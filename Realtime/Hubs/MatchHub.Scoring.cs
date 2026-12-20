@@ -47,13 +47,9 @@ public partial class MatchHub
             var key = side == "do" ? "diemChinhThucDo" : "diemChinhThucXanh";
             next[key] = (next[key]?.GetValue<int>() ?? 0) + (undoLogId.HasValue ? -delta : delta);
             next["diemDaChinhTay"] = true;
-            var gap = (next["diemChinhThucDo"]?.GetValue<int>() ?? 0) - (next["diemChinhThucXanh"]?.GetValue<int>() ?? 0);
-            if (!undoLogId.HasValue && Math.Abs(gap) >= 10)
-            {
-                next["trangThai"] = "da_ket_thuc";
-                next["nguoiThang"] = gap > 0 ? "do" : "xanh";
-                next["lyDoKetThuc"] = "cach_biet_10_diem";
-            }
+            // Khi tạm dừng, chỉ xét thắng khi chỉnh điểm, không xét lại lúc hoàn tác.
+            if (!undoLogId.HasValue && (string?)next["trangThai"] != "dang_thi")
+                ApplyScoreWin(next);
 
             // Cùng DbContext và một SaveChanges cho cả snapshot và dòng nhật ký.
             await PersistMatchUpdate(courtId, next);
@@ -79,6 +75,28 @@ public partial class MatchHub
             }
         });
         return logId.ToString();
+    }
+
+    // Ghi người thắng và đóng phiên trong cùng bản trạng thái với điểm quyết định.
+    // Trận vẫn chờ thư ký xác nhận trước khi chuyển người thắng sang vòng sau.
+    private static void ApplyScoreWin(JsonObject next, string? judgeSide = null)
+    {
+        var gap = (long)((int?)next["diemChinhThucDo"] ?? 0) - ((int?)next["diemChinhThucXanh"] ?? 0);
+        if (Math.Abs(gap) >= 10)
+        {
+            next["nguoiThang"] = gap > 0 ? "do" : "xanh";
+            next["lyDoKetThuc"] = "cach_biet_10_diem";
+        }
+        else if (judgeSide != null && (int?)next["tongSoHiep"] is > 0 &&
+                 (int?)next["hiepHienTai"] > (int?)next["tongSoHiep"])
+        {
+            next["nguoiThang"] = judgeSide;
+            next["lyDoKetThuc"] = "diem_vang";
+        }
+        else return;
+
+        next["trangThai"] = "da_ket_thuc";
+        next.Remove("pressSessionId");
     }
 
     // Thiết bị còn mở bản cũ chưa gửi kèm mã hiệp/phiên đang thấy trên màn hình.
@@ -192,6 +210,10 @@ public partial class MatchHub
             updated = (JsonObject)state.DeepClone();
             var key = color == "do" ? "diemChinhThucDo" : "diemChinhThucXanh";
             updated[key] = (updated[key]?.GetValue<int>() ?? 0) + window.Points;
+            // Vẫn giữ khóa sân. Phiếu đang xếp hàng phải kiểm tra lại phiên khi đến lượt.
+            ApplyScoreWin(updated, color);
+            if ((string?)updated["trangThai"] == "da_ket_thuc")
+                updated["thoiGianConLaiGiay"] = _store.ComputeRemainingSeconds(courtId) ?? 0;
             updated["capNhatLuc"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             scoreLog = new LiveCourtStateStore.LogEntry
             {
