@@ -6,6 +6,7 @@ using VovinamApi.Data;
 using VovinamApi.DTOs;
 using VovinamApi.Hubs;
 using VovinamApi.Models;
+using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
 
@@ -33,7 +34,8 @@ public class TournamentController : ControllerBase
     }
     [Authorize(Roles = "Admin")]
     [HttpPut]
-    public async Task<ActionResult<TournamentDto>> Update(TournamentUpsertDto dto)
+    public async Task<ActionResult<TournamentDto>> Update(TournamentUpsertDto dto,
+        [FromServices] LiveCourtStateStore courts)
     {
         var t = await GetOrCreateSingleton();
         t.Ten = dto.Ten;
@@ -45,7 +47,7 @@ public class TournamentController : ControllerBase
         t.ChoPhepDongHangBaQuyen = dto.ChoPhepDongHangBaQuyen;
         t.CuaSoDongThuanGiay = dto.CuaSoDongThuanGiay;
         t.TieuDeThe = dto.TieuDeThe;
-        await _db.SaveChangesAsync();
+        await courts.Rules.SaveAsync(_db);
         // Trang Bàn thư ký chỉ tải Tournament đúng 1 lần lúc mở — nếu tab
         // đó đã mở sẵn từ trước lúc BTC đổi cài đặt (VD tích "cho phép
         // hiệp phụ"), báo ngay để nó tự tải lại, khỏi phải nhớ F5 tay.

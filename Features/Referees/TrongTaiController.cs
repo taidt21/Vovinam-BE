@@ -6,6 +6,7 @@ using VovinamApi.Data;
 using VovinamApi.DTOs;
 using VovinamApi.Hubs;
 using VovinamApi.Models;
+using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
 
@@ -16,6 +17,7 @@ public class TrongTaiController : ControllerBase
     private readonly ApplicationDbContext _db;
     private readonly IHubContext<MatchHub> _hub;
     private readonly IWebHostEnvironment _env;
+    private readonly PressRules _rules;
 
     private static readonly HashSet<string> DuoiAnhChoPhep = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -23,21 +25,19 @@ public class TrongTaiController : ControllerBase
     };
     private const long AnhKichThuocToiDaByte = 5 * 1024 * 1024;
 
-    public TrongTaiController(ApplicationDbContext db, IHubContext<MatchHub> hub, IWebHostEnvironment env)
+    public TrongTaiController(ApplicationDbContext db, IHubContext<MatchHub> hub, IWebHostEnvironment env,
+        LiveCourtStateStore courts)
     {
         _db = db;
         _hub = hub;
         _env = env;
+        _rules = courts.Rules;
     }
 
     // Mở — thiết bị trọng tài (không đăng nhập admin) cần đọc danh sách
     // này để chọn đúng tên mình lúc vào chấm.
     [HttpGet]
-    public async Task<ActionResult<List<TrongTaiDto>>> GetAll()
-    {
-        var list = await _db.TrongTais.ToListAsync();
-        return Ok(list.Select(ToDto));
-    }
+    public ActionResult<List<TrongTaiDto>> GetAll() => Ok(_rules.Current.Roster);
 
     [Authorize(Roles = "Admin,BanThuKy")]
     [HttpPost]
@@ -75,10 +75,10 @@ public class TrongTaiController : ControllerBase
             DonVi = dto.DonVi,
         };
         _db.TrongTais.Add(trongTai);
-        await _db.SaveChangesAsync();
+        await _rules.SaveAsync(_db, trongTai.Id);
         await _hub.Clients.All.SendAsync("TrongTaiChanged");
 
-        return CreatedAtAction(nameof(GetAll), ToDto(trongTai));
+        return CreatedAtAction(nameof(GetAll), PressRules.ToDto(trongTai));
     }
 
     [Authorize(Roles = "Admin,BanThuKy")]
@@ -112,7 +112,7 @@ public class TrongTaiController : ControllerBase
         trongTai.ThuTuGiamDinh = dto.ThuTuGiamDinh;
         trongTai.DonVi = dto.DonVi;
 
-        await _db.SaveChangesAsync();
+        await _rules.SaveAsync(_db, trongTai.Id);
         await _hub.Clients.All.SendAsync("TrongTaiChanged");
         return NoContent();
     }
@@ -150,7 +150,7 @@ public class TrongTaiController : ControllerBase
 
         var anhCu = trongTai.AnhDaiDien;
         trongTai.AnhDaiDien = $"/uploads/trong-tai/{tenFile}";
-        await _db.SaveChangesAsync();
+        await _rules.SaveAsync(_db, id);
 
         if (!string.IsNullOrEmpty(anhCu))
         {
@@ -166,7 +166,7 @@ public class TrongTaiController : ControllerBase
         }
 
         await _hub.Clients.All.SendAsync("TrongTaiChanged");
-        return Ok(ToDto(trongTai));
+        return Ok(PressRules.ToDto(trongTai));
     }
 
     [Authorize(Roles = "Admin,BanThuKy")]
@@ -177,7 +177,7 @@ public class TrongTaiController : ControllerBase
         if (trongTai is null) return NotFound();
 
         _db.TrongTais.Remove(trongTai);
-        await _db.SaveChangesAsync();
+        await _rules.SaveAsync(_db, trongTai.Id);
         await _hub.Clients.All.SendAsync("TrongTaiChanged");
         return NoContent();
     }
@@ -191,13 +191,13 @@ public class TrongTaiController : ControllerBase
     [HttpPost("{id}/chon")]
     public async Task<IActionResult> Chon(Guid id)
     {
-        var soHangDoi = await _db.TrongTais
+        var soHangDoi = await _rules.SaveAsync(_db, id, () => _db.TrongTais
             .Where(t => t.Id == id && !t.DaChonThietBi)
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.DaChonThietBi, true));
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.DaChonThietBi, true)));
 
         if (soHangDoi == 0)
         {
-            var tonTai = await _db.TrongTais.AnyAsync(t => t.Id == id);
+            var tonTai = _rules.Current.Roster.Any(t => t.Id == id);
             return tonTai
                 ? Conflict("Tên này vừa được người khác chọn mất — tải lại danh sách rồi chọn tên khác.")
                 : NotFound();
@@ -212,9 +212,9 @@ public class TrongTaiController : ControllerBase
     [HttpPost("{id}/bo-chon")]
     public async Task<IActionResult> BoChon(Guid id)
     {
-        await _db.TrongTais
+        await _rules.SaveAsync(_db, id, () => _db.TrongTais
             .Where(t => t.Id == id)
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.DaChonThietBi, false));
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.DaChonThietBi, false)));
 
         await _hub.Clients.All.SendAsync("TrongTaiChanged");
         return NoContent();
@@ -228,15 +228,4 @@ public class TrongTaiController : ControllerBase
             t.CourtId == courtId && t.ThuTuGiamDinh == thuTu && t.Id != boQuaId);
         return trung ? BadRequest($"Sân này đã có người là Giám định {thuTu} rồi.") : null;
     }
-
-    private static TrongTaiDto ToDto(TrongTai t) => new()
-    {
-        Id = t.Id,
-        HoTen = t.HoTen,
-        CourtId = t.CourtId,
-        ThuTuGiamDinh = t.ThuTuGiamDinh,
-        DonVi = t.DonVi,
-        AnhDaiDien = t.AnhDaiDien,
-        DaChonThietBi = t.DaChonThietBi,
-    };
 }

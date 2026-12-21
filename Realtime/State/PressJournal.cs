@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
@@ -13,7 +12,7 @@ namespace VovinamApi.Services;
 // Phiếu đã công bố phải tồn tại ngay cả khi SQLite đang bị khóa và máy chủ dừng.
 // Mỗi tệp chứa một giao dịch. Thứ tự tên tệp là thứ tự chấm trong từng sân.
 public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchHub> hub,
-    ILogger<PressJournal> logger) : BackgroundService
+    ILogger<PressJournal> logger) : IHostedService, IDisposable
 {
     internal static readonly string Folder = Path.Combine(AppContext.BaseDirectory, "pending-presses");
     internal sealed record Entry(string Court, Guid Match, string? Run, string? Snapshot,
@@ -23,38 +22,92 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
         internal readonly TaskCompletionSource Saved = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private readonly Channel<Work> _queue = Channel.CreateUnbounded<Work>(new() { SingleReader = true });
-    private readonly ConcurrentDictionary<string, Work> _last = new();
+    private sealed class CourtQueue(string court)
+    {
+        internal readonly string Court = court;
+        internal readonly Channel<Work> Items = Channel.CreateUnbounded<Work>(new() { SingleReader = true });
+        internal Task Worker = Task.CompletedTask;
+        internal Task Recovery = Task.CompletedTask;
+        internal Work? Last;
+        internal int Count;
+        internal volatile bool Delayed;
+    }
+
+    // Chỉ khóa danh sách khi tra cứu, tạo hoặc đóng hàng đợi. Không giữ khóa khi ghi.
+    private readonly Dictionary<string, CourtQueue> _courts = new();
+    private readonly SemaphoreSlim _sqliteWriter = new(1, 1);
+    private readonly CancellationTokenSource _stop = new();
     private FileStream? _owner;
     private long _sequence;
-    private int _count;
-    private volatile bool _delayed;
-    internal bool Delayed => _delayed;
-    internal bool HasPending => Volatile.Read(ref _count) != 0;
+    private bool _stopping;
 
-    public override async Task StartAsync(CancellationToken token)
+    private CourtQueue? Find(string court)
+    {
+        lock (_courts) return _courts.GetValueOrDefault(court);
+    }
+
+    internal bool IsDelayed(string court) => Find(court)?.Delayed == true;
+    internal bool IsRecovering(string court) => Find(court)?.Recovery.IsCompleted == false;
+    internal bool HasPending
+    {
+        get { lock (_courts) return _courts.Values.Any(q => Volatile.Read(ref q.Count) != 0); }
+    }
+
+    public async Task StartAsync(CancellationToken token)
     {
         Directory.CreateDirectory(Folder);
         _owner = File.Open(Path.Combine(Folder, "writer.lock"), FileMode.OpenOrCreate,
             FileAccess.ReadWrite, FileShare.None);
-        // Phục hồi trước khi nhận kết nối. Tệp .tmp chưa bao giờ được công bố.
+        // Phục hồi theo đúng thứ tự. Nếu một sân lỗi, giữ lại cả phần đuôi
+        // của sân đó để thử lại. Không cho sân này dùng tỷ số cũ trong lúc chờ.
         foreach (var path in Directory.GetFiles(Folder, "*.press").Order(StringComparer.Ordinal))
         {
             var entry = JsonSerializer.Deserialize<Entry>(await File.ReadAllBytesAsync(path, token))
                 ?? throw new InvalidDataException($"Không đọc được phiếu {path}");
-            await PersistAsync(entry, token);
-            File.Delete(path);
+            if (!_courts.TryGetValue(entry.Court, out var queue))
+            {
+                try
+                {
+                    await PersistAsync(entry, token);
+                    File.Delete(path);
+                    continue;
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested)
+                {
+                    logger.LogError(ex, "Sân {Court} đang chờ khôi phục phiếu {Id}", entry.Court, entry.Press.Id);
+                    queue = new CourtQueue(entry.Court) { Delayed = true };
+                    _courts.Add(entry.Court, queue);
+                }
+            }
+            var item = new Work(path, entry);
+            queue.Count++;
+            queue.Last = item;
+            queue.Recovery = item.Saved.Task;
+            queue.Items.Writer.TryWrite(item);
         }
-        await base.StartAsync(token);
+        foreach (var queue in _courts.Values)
+            queue.Worker = Task.Run(() => DrainAsync(queue, _stop.Token));
     }
 
-    // Chạy dưới khóa sân. Ghi tệp tạm trước, chỉ công bố sau khi đổi tên thành công.
+    // Mỗi sân có đúng một tác vụ đọc FIFO. Khóa sân của LiveCourtStateStore
+    // đã đảm bảo thứ tự từ lúc nhận phiếu đến khi công bố và đưa vào hàng.
     internal async Task PublishAsync(Entry entry, Func<Task> publish)
     {
-        if (Interlocked.Increment(ref _count) > 4096)
+        CourtQueue queue;
+        lock (_courts)
         {
-            Interlocked.Decrement(ref _count);
-            throw new HubException("Hàng đợi đã đầy. Dừng chấm và kiểm tra ổ đĩa máy chủ.");
+            if (_stopping) throw new HubException("Máy chủ đang dừng.");
+            if (!_courts.TryGetValue(entry.Court, out queue!))
+            {
+                queue = new CourtQueue(entry.Court);
+                _courts.Add(entry.Court, queue);
+                queue.Worker = DrainAsync(queue, _stop.Token);
+            }
+        }
+        if (Interlocked.Increment(ref queue.Count) > 4096)
+        {
+            Interlocked.Decrement(ref queue.Count);
+            throw new HubException("Hàng đợi của sân đã đầy. Dừng chấm và kiểm tra ổ đĩa máy chủ.");
         }
 
         var name = $"{Interlocked.Increment(ref _sequence):D19}-{entry.Press.Id}.press";
@@ -71,24 +124,23 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
         }
         catch
         {
-            Interlocked.Decrement(ref _count);
+            Interlocked.Decrement(ref queue.Count);
             throw;
         }
 
-        _last[entry.Court] = item;
+        Volatile.Write(ref queue.Last, item);
         try { await publish(); }
         finally
         {
-            // Không giữ DbContext hoặc Hub của yêu cầu khi chạy nền.
-            // Nếu đang tắt máy, tệp còn lại sẽ được phục hồi ở lần chạy sau.
-            _queue.Writer.TryWrite(item);
+            // Nếu máy chủ đang dừng, phiếu còn trên đĩa được phục hồi lần sau.
+            queue.Items.Writer.TryWrite(item);
         }
     }
 
-    // Lệnh thay đổi trận và chốt kết quả phải đi sau mọi phiếu đã nhận của sân.
     internal async Task FlushCourtAsync(string court)
     {
-        if (!_last.TryGetValue(court, out var tail)) return;
+        var queue = Find(court);
+        if (queue == null || Volatile.Read(ref queue.Last) is not { } tail) return;
         try { await tail.Saved.Task.WaitAsync(TimeSpan.FromSeconds(1)); }
         catch (TimeoutException)
         {
@@ -96,9 +148,9 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
         }
     }
 
-    protected override async Task ExecuteAsync(CancellationToken token)
+    private async Task DrainAsync(CourtQueue queue, CancellationToken token)
     {
-        await foreach (var item in _queue.Reader.ReadAllAsync(token))
+        await foreach (var item in queue.Items.Reader.ReadAllAsync(token))
         {
             var delay = 200;
             while (true)
@@ -106,33 +158,40 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    await PersistAsync(item.Data, token);
+                    // SQLite vẫn chỉ có một lượt ghi. Nhả ngay cả khi lỗi,
+                    // trước khi báo chậm, xóa tệp hoặc chờ lần thử tiếp theo.
+                    await _sqliteWriter.WaitAsync(token);
+                    try { await PersistAsync(item.Data, token); }
+                    finally { _sqliteWriter.Release(); }
                     File.Delete(item.Path);
                     break;
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
-                    logger.LogError(ex, "Chưa lưu phiếu {Id}, sẽ thử lại", item.Data.Press.Id);
-                    await ReportDelayAsync(true, token);
+                    logger.LogError(ex, "Sân {Court} chưa lưu phiếu {Id}, sẽ thử lại", queue.Court, item.Data.Press.Id);
+                    await ReportDelayAsync(queue, true, token);
                     await Task.Delay(delay, token);
                     delay = Math.Min(delay * 2, 3000);
                 }
             }
 
-            // Không xóa mốc của phiếu mới hơn khi nó vừa vào cùng sân.
-            _last.TryRemove(new KeyValuePair<string, Work>(item.Data.Court, item));
-            Interlocked.Decrement(ref _count);
+            Interlocked.CompareExchange(ref queue.Last, null, item);
+            var remaining = Interlocked.Decrement(ref queue.Count);
             item.Saved.TrySetResult();
-            if (!HasPending) await ReportDelayAsync(false, token);
+            if (remaining == 0) await ReportDelayAsync(queue, false, token);
         }
     }
 
-    private async Task ReportDelayAsync(bool delayed, CancellationToken token)
+    private async Task ReportDelayAsync(CourtQueue queue, bool delayed, CancellationToken token)
     {
-        if (_delayed == delayed) return;
-        _delayed = delayed;
-        try { await hub.Clients.All.SendAsync("PressStorageDelayed", delayed, token); }
-        catch (Exception ex) { logger.LogWarning(ex, "Không báo được trạng thái lưu điểm"); }
+        if (queue.Delayed == delayed) return;
+        queue.Delayed = delayed;
+        try
+        {
+            await hub.Clients.Group(MatchHub.GroupName(queue.Court))
+                .SendAsync("PressStorageDelayed", delayed, queue.Court, token);
+        }
+        catch (Exception ex) { logger.LogWarning(ex, "Không báo được trạng thái lưu sân {Court}", queue.Court); }
     }
 
     private async Task PersistAsync(Entry entry, CancellationToken token)
@@ -170,17 +229,24 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
         await tx.CommitAsync(token);
     }
 
-    public override async Task StopAsync(CancellationToken token)
+    public async Task StopAsync(CancellationToken token)
     {
-        _queue.Writer.TryComplete();
-        if (ExecuteTask != null)
-            await Task.WhenAny(ExecuteTask, Task.Delay(TimeSpan.FromSeconds(3), token));
-        await base.StopAsync(token);
+        Task workers;
+        lock (_courts)
+        {
+            _stopping = true;
+            foreach (var queue in _courts.Values) queue.Items.Writer.TryComplete();
+            workers = Task.WhenAll(_courts.Values.Select(queue => queue.Worker));
+        }
+        if (await Task.WhenAny(workers, Task.Delay(TimeSpan.FromSeconds(3), token)) != workers)
+            _stop.Cancel();
+        try { await workers.WaitAsync(token); }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested || token.IsCancellationRequested) { }
     }
 
-    public override void Dispose()
+    public void Dispose()
     {
-        base.Dispose();
+        _stop.Cancel();
         _owner?.Dispose();
     }
 }

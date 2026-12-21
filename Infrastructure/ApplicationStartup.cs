@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using VovinamApi.Data;
+using VovinamApi.Services;
 
 namespace VovinamApi.Infrastructure;
 
@@ -12,6 +13,7 @@ internal static class ApplicationStartup
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         db.Database.Migrate();
         db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
+        scope.ServiceProvider.GetRequiredService<LiveCourtStateStore>().Rules.Initialize(db);
     }
 
     internal static void UseTournamentExceptionHandler(this WebApplication app)

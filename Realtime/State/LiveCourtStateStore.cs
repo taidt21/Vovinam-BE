@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Microsoft.AspNetCore.SignalR;
 using System.Text.Json.Nodes;
 
 namespace VovinamApi.Services;
@@ -7,6 +8,7 @@ public partial class LiveCourtStateStore
 {
     public LiveCourtStateStore(PressJournal presses) => Presses = presses;
     internal PressJournal Presses { get; }
+    internal PressRules Rules { get; } = new();
 
     public class CourtState
     {
@@ -42,6 +44,7 @@ public partial class LiveCourtStateStore
         _courts.Clear();
         _logs.Clear();
         _pressWindows.Clear();
+        Rules.Clear();
         _courtLocks.Clear();
     }
 
@@ -59,6 +62,8 @@ public partial class LiveCourtStateStore
         await sem.WaitAsync();
         try
         {
+            if (Presses.IsRecovering(courtId))
+                throw new HubException("Sân đang khôi phục điểm. Vui lòng chờ đồng bộ xong.");
             await action();
         }
         finally
@@ -79,7 +84,7 @@ public partial class LiveCourtStateStore
         }
         return new
         {
-            pressStorageDelayed = Presses.Delayed,
+            pressStorageDelayed = Presses.IsDelayed(courtId),
             matchState = s.MatchState,
             quyenState = s.QuyenState,
             eventSummary,
