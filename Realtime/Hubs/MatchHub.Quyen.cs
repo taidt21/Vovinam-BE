@@ -1,4 +1,5 @@
 ﻿using Microsoft.AspNetCore.SignalR;
+using VovinamApi.Data;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -29,7 +30,7 @@ public partial class MatchHub
         {
             if (_store.GetMatchState(courtId) != null || (string?)node["courtId"] != courtId)
                 throw new HubException("Trạng thái sân đã thay đổi.");
-            await using var tx = await _db.Database.BeginTransactionAsync();
+            await using var tx = await _db.BeginCompetitionChangeAsync();
             if (!Guid.TryParse((string?)node["eventId"], out var eventId))
                 throw new HubException("Thiếu nội dung thi.");
             Guid? athlete = Guid.TryParse((string?)node["athleteId"], out var a) ? a : null;

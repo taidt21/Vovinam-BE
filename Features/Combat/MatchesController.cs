@@ -66,7 +66,7 @@ public partial class MatchesController : ControllerBase
     private async Task<IActionResult> UpdateCore(Guid id, MatchUpdateDto dto,
         LiveCourtStateStore store, string? court)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync();
+        await using var tx = await _db.BeginCompetitionChangeAsync();
         var match = await _db.Matches.FindAsync(id);
         if (match is null) return NotFound();
         if ((match.TrangThai == "dang_thi" ? match.CourtId : null) != court)

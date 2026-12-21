@@ -78,7 +78,7 @@ public class EventsController : ControllerBase
     [HttpDelete("{id}")]
     public async Task<IActionResult> Delete(Guid id)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync();
+        await using var tx = await _db.BeginCompetitionChangeAsync();
         var ev = await _db.Events.FindAsync(id);
         if (ev is null) return NotFound();
 

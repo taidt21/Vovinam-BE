@@ -32,9 +32,9 @@ public sealed class MatchResultService(ApplicationDbContext db, LiveCourtStateSt
         if (dto.NguoiThangId == Guid.Empty || string.IsNullOrWhiteSpace(dto.LyDoKetThuc))
             return CommandResult<MatchDto>.Invalid("Cần chọn VĐV thắng và lý do kết thúc.");
 
-        // Lấy khóa ghi SQLite trước khi đọc cả hai trận, kể cả khi hai sân
+        // Giữ thứ tự cập nhật nhánh đấu trước khi đọc cả hai trận, kể cả khi hai sân
         // chốt hai trận khác nhau cùng đưa người thắng vào một trận kế tiếp.
-        await using var tx = await db.Database.BeginTransactionAsync();
+        await using var tx = await db.BeginCompetitionChangeAsync();
         var match = await db.Matches.FindAsync(id);
         if (match is null) return CommandResult<MatchDto>.Missing();
 
@@ -89,7 +89,7 @@ public sealed class MatchResultService(ApplicationDbContext db, LiveCourtStateSt
         if (error != null) return CommandResult<Revision>.Invalid(error);
         var replay = dto.Action == "replay";
 
-        await using var tx = await db.Database.BeginTransactionAsync();
+        await using var tx = await db.BeginCompetitionChangeAsync();
         var match = await db.Matches.FindAsync(id);
         if (match is null) return CommandResult<Revision>.Missing();
 

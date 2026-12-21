@@ -33,7 +33,7 @@ public class PerformanceOrdersController : ControllerBase
     public async Task<ActionResult<List<PerformanceOrderDto>>> ReplaceForEvent(Guid eventId, List<PerformanceOrderUpsertDto> orders,
         [FromServices] Services.LiveCourtStateStore store, [FromQuery] bool confirmReset = false)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync();
+        await using var tx = await _db.BeginCompetitionChangeAsync();
         var ev = await _db.Events.FindAsync(eventId);
         if (ev?.Loai != LoaiNoiDung.Quyen) return BadRequest("Không tìm thấy nội dung quyền.");
         var team = ev.HinhThucThi == HinhThucThi.Doi;

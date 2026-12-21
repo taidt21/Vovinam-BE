@@ -1,4 +1,5 @@
 ﻿using Microsoft.AspNetCore.SignalR;
+using VovinamApi.Data;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -21,7 +22,7 @@ public partial class MatchHub
         {
             if (_store.GetQuyenState(courtId) != null)
                 throw new HubException("Sân đang có lượt quyền.");
-            await using var tx = await _db.Database.BeginTransactionAsync();
+            await using var tx = await _db.BeginCompetitionChangeAsync();
             var active = await _db.Matches.Where(m => m.CourtId == courtId && m.TrangThai == "dang_thi")
                 .Take(2).ToListAsync();
             if (active.Count > 1) throw new HubException("Sân có nhiều trận đang mở. Hãy kiểm tra lịch.");

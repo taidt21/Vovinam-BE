@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
+using VovinamApi.Data;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -21,7 +22,7 @@ public partial class MatchesController
         var error = BracketValidator.Validate(matches);
         if (error != null) return BadRequest(error);
 
-        await using var tx = await _db.Database.BeginTransactionAsync();
+        await using var tx = await _db.BeginCompetitionChangeAsync();
         var old = await _db.Matches.Where(m => m.EventId == eventId).ToListAsync();
         if (old.Any(m => m.TrangThai == "dang_thi"))
             return Conflict("Hãy đóng trận đang mở trên sân trước khi bốc thăm lại.");

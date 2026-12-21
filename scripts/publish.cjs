@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -30,6 +31,41 @@ function requireFile(file) {
   }
 }
 
+// Bản Windows x64 dùng engine tại chỗ. Không cài dịch vụ Firebird trên máy thi đấu.
+function stageFirebird() {
+  const name = 'Firebird-5.0.4.1812-0-windows-x64.zip';
+  const checksum = '01e844fce4d5f53272a76205dbc3a1ba4b782ab8e8eadcd808cdbccd9ce13b72';
+  const url = 'https://github.com/FirebirdSQL/firebird/releases/download/v5.0.4/' + name;
+  const kit = path.join(bin, name);
+  const temp = path.join(work, name);
+  if (!fs.existsSync(kit)) {
+    console.log('Tai bo Firebird Embedded 5.0.4. Co the dat truoc file tai ' + kit);
+    run(process.platform === 'win32' ? 'curl.exe' : 'curl',
+      ['--fail', '--location', '--retry', '2', '--proto', '=https', '--output', temp, url], work);
+  }
+  const zip = fs.existsSync(kit) ? kit : temp;
+  if (createHash('sha256').update(fs.readFileSync(zip)).digest('hex') !== checksum)
+    throw new Error('Sai SHA-256. Kiem tra lai file ' + zip);
+  if (zip === temp) fs.renameSync(temp, kit);
+
+  const unpacked = path.join(work, 'native');
+  fs.mkdirSync(unpacked);
+  if (process.platform === 'win32') run('tar.exe', ['-xf', kit], unpacked);
+  else run('unzip', ['-q', kit], unpacked);
+  const target = path.join(staged, 'firebird');
+  fs.mkdirSync(target);
+  for (const name of ['fbclient.dll', 'firebird.msg', 'gbak.exe', 'ib_util.dll', 'zlib1.dll',
+    'icuuc63.dll', 'icuin63.dll', 'icudt63.dll', 'icudt63l.dat', 'msvcp140.dll',
+    'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'IPLicense.txt', 'IDPLicense.txt',
+    'plugins/engine13.dll', 'intl', 'tzdata']) {
+    const dest = path.join(target, name);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.cpSync(path.join(unpacked, name), dest, { recursive: true });
+  }
+  fs.writeFileSync(path.join(target, 'firebird.conf'), 'Providers = Engine13\r\n');
+  fs.writeFileSync(path.join(staged, 'firebird.enabled'), '5.0.4');
+}
+
 function build() {
   console.log('1. Build frontend');
   if (process.platform === 'win32') run('cmd.exe', ['/d', '/c', 'npm run build'], frontend);
@@ -41,7 +77,7 @@ function build() {
   fs.mkdirSync(project);
   const skip = new Set(['bin', 'obj', '.git', '.vs', 'wwwroot', 'logs', 'node_modules']);
   for (const entry of entries(backend)) {
-    if (skip.has(entry.name.toLowerCase()) || /^vovinam\.db($|-)/i.test(entry.name)) continue;
+    if (skip.has(entry.name.toLowerCase()) || /^(vovinam\.(db|fdb)($|-)|firebird\.active$|pending-presses$|backups$)/i.test(entry.name)) continue;
     fs.cpSync(path.join(backend, entry.name), path.join(project, entry.name), { recursive: true });
   }
   const web = path.join(project, 'wwwroot');
@@ -62,6 +98,7 @@ function build() {
     '-p:IncludeNativeLibrariesForSelfExtract=true'], project);
   requireFile(path.join(staged, 'vovinam-backend.exe'));
   requireFile(path.join(staged, 'wwwroot', 'index.html'));
+  stageFirebird();
 }
 
 function ensureDir(dir) {
@@ -105,7 +142,7 @@ function install() {
   ensureDir(web);
   seedUploads(path.join(backend, 'wwwroot', 'uploads'), path.join(web, 'uploads'));
   for (const entry of entries(staged)) {
-    if (/^(wwwroot|logs)$/i.test(entry.name) || /^vovinam\.db($|-)/i.test(entry.name)) continue;
+    if (/^(wwwroot|logs)$/i.test(entry.name) || /^(vovinam\.(db|fdb)($|-)|firebird\.active$|pending-presses$|backups$)/i.test(entry.name)) continue;
     // Không thay mật khẩu, khóa JWT hoặc cổng đã cấu hình riêng tại máy chủ.
     if (/^appsettings(?:\.[^.]+)?\.json$/i.test(entry.name) && fs.existsSync(path.join(output, entry.name))) continue;
     installEntry(path.join(staged, entry.name), path.join(output, entry.name));

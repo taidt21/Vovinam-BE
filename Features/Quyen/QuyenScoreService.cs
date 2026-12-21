@@ -33,8 +33,8 @@ public sealed class QuyenScoreService(ApplicationDbContext db, IHubContext<Match
 
     internal async Task<PublicView> GetPublic(Guid eventId, Guid? athleteId, Guid? teamId)
     {
-        // Cùng một snapshot SQLite để trạng thái khóa khớp với các phiếu trả về.
-        await using var tx = await db.Database.BeginTransactionAsync();
+        // Cùng một snapshot để trạng thái khóa khớp với các phiếu trả về.
+        await using var tx = await db.BeginSnapshotAsync();
         var locked = await db.QuyenScoreLocks.AnyAsync(l =>
             l.EventId == eventId && l.AthleteId == athleteId && l.TeamId == teamId);
         var rows = await db.QuyenJudgeScores.AsNoTracking()
@@ -51,7 +51,7 @@ public sealed class QuyenScoreService(ApplicationDbContext db, IHubContext<Match
         Guid? teamId, string giamKhaoId)
     {
         // Đọc khóa và phiếu của đúng giám định tại cùng một thời điểm.
-        await using var tx = await db.Database.BeginTransactionAsync();
+        await using var tx = await db.BeginSnapshotAsync();
         var locked = await db.QuyenScoreLocks.AnyAsync(l =>
             l.EventId == eventId && l.AthleteId == athleteId && l.TeamId == teamId);
         var score = await db.QuyenJudgeScores.AsNoTracking().Where(s => s.EventId == eventId
@@ -68,7 +68,7 @@ public sealed class QuyenScoreService(ApplicationDbContext db, IHubContext<Match
     {
         if (string.IsNullOrWhiteSpace(dto.GiamKhaoId))
             return CommandResult<QuyenJudgeScoreDto>.Invalid("Thiếu mã giám định.");
-        await using var tx = await db.Database.BeginTransactionAsync();
+        await using var tx = await db.BeginCompetitionChangeAsync();
         if (string.IsNullOrWhiteSpace(dto.CourtId)) return CommandResult<QuyenJudgeScoreDto>.Invalid("Thiếu mã sân của lượt thi.");
         var snapshot = await db.QuyenLiveSnapshots.FindAsync(dto.CourtId);
         var live = snapshot?.ReadPerformance(dto.EventId, dto.AthleteId, dto.TeamId);
@@ -129,7 +129,7 @@ public sealed class QuyenScoreService(ApplicationDbContext db, IHubContext<Match
 
     internal async Task<CommandResult<bool>> Lock(QuyenScoreLockDto dto)
     {
-        await using var tx = await db.Database.BeginTransactionAsync();
+        await using var tx = await db.BeginCompetitionChangeAsync();
         var existing = await db.QuyenScoreLocks.FirstOrDefaultAsync(l =>
             l.EventId == dto.EventId && l.AthleteId == dto.AthleteId && l.TeamId == dto.TeamId);
         if (existing == null)
@@ -156,18 +156,22 @@ public sealed class QuyenScoreService(ApplicationDbContext db, IHubContext<Match
     internal async Task Unlock(
         Guid eventId, Guid? athleteId, Guid? teamId)
     {
+        await using var tx = await db.BeginCompetitionChangeAsync();
         var removed = await db.QuyenScoreLocks.Where(l => l.EventId == eventId
             && l.AthleteId == athleteId && l.TeamId == teamId).ExecuteDeleteAsync();
+        await tx.CommitAsync();
         if (removed > 0) await NotifyChanged(eventId, athleteId, teamId, "lock");
     }
 
     internal async Task DeleteForPerformance(
         Guid eventId, Guid? athleteId, Guid? teamId)
     {
+        await using var tx = await db.BeginCompetitionChangeAsync();
         var scores = await db.QuyenJudgeScores.Where(s =>
             s.EventId == eventId && s.AthleteId == athleteId && s.TeamId == teamId).ToListAsync();
         db.QuyenJudgeScores.RemoveRange(scores);
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
         if (scores.Count > 0) await NotifyChanged(eventId, athleteId, teamId);
     }
 }

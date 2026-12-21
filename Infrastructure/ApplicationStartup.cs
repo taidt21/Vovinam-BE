@@ -11,8 +11,15 @@ internal static class ApplicationStartup
     {
         using var scope = app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        db.Database.Migrate();
-        db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
+        var storage = scope.ServiceProvider.GetRequiredService<TournamentDatabase>();
+        if (storage.Firebird)
+            TournamentDatabase.Validate(db);
+        else
+        {
+            db.Database.Migrate();
+            db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
+        }
+        app.Logger.LogInformation("Dữ liệu giải {Provider}", storage.Firebird ? "Firebird Embedded 5.0" : "SQLite");
         scope.ServiceProvider.GetRequiredService<LiveCourtStateStore>().Rules.Initialize(db);
     }
 

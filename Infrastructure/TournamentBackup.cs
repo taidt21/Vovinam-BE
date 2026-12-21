@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 
 namespace VovinamApi.Infrastructure;
@@ -12,28 +13,38 @@ internal static class TournamentBackup
         var root = AppContext.BaseDirectory;
         var dir = Path.Combine(root, "backups");
         var name = $"Vovinam-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}";
-        var snapshot = Path.Combine(dir, name + ".db");
+        var firebird = File.Exists(TournamentDatabase.Marker);
+        var snapshot = Path.Combine(dir, name + (firebird ? ".fdb" : ".db"));
         var archive = Path.Combine(dir, name + ".zip");
         var pending = archive + ".tmp";
         try
         {
             Directory.CreateDirectory(dir);
-            var journal = VovinamApi.Services.PressJournal.Folder;
-            if (Directory.Exists(journal) && Directory.EnumerateFiles(journal, "*.press").Any())
-                throw new InvalidOperationException("Còn phiếu chưa đồng bộ. Chạy lại máy chủ để khôi phục trước khi sao lưu.");
-            using (var source = Open(Path.Combine(root, "vovinam.db"), SqliteOpenMode.ReadOnly))
-            using (var copy = Open(snapshot, SqliteOpenMode.ReadWriteCreate))
+            TournamentDatabase.CheckPending();
+            if (firebird)
             {
-                source.BackupDatabase(copy);
-                using var check = copy.CreateCommand();
-                check.CommandText = "PRAGMA integrity_check";
-                if (check.ExecuteScalar() as string != "ok")
-                    throw new InvalidDataException("Bản sao SQLite không đạt kiểm tra toàn vẹn.");
+                TournamentDatabase.Select();
+                BackupFirebird(snapshot);
+            }
+            else
+            {
+                if (File.Exists(TournamentDatabase.DatabaseFile))
+                    throw new InvalidDataException("Thiếu firebird.active. Không sao lưu nhầm dữ liệu SQLite cũ.");
+                using (var source = Open(Path.Combine(root, "vovinam.db"), SqliteOpenMode.ReadOnly))
+                using (var copy = Open(snapshot, SqliteOpenMode.ReadWriteCreate))
+                {
+                    source.BackupDatabase(copy);
+                    using var check = copy.CreateCommand();
+                    check.CommandText = "PRAGMA integrity_check";
+                    if (check.ExecuteScalar() as string != "ok")
+                        throw new InvalidDataException("Bản sao SQLite không đạt kiểm tra toàn vẹn.");
+                }
             }
 
             using (var zip = ZipFile.Open(pending, ZipArchiveMode.Create))
             {
-                zip.CreateEntryFromFile(snapshot, "vovinam.db");
+                zip.CreateEntryFromFile(snapshot, firebird ? "vovinam.fdb" : "vovinam.db");
+                if (firebird) zip.CreateEntryFromFile(TournamentDatabase.Marker, "firebird.active");
                 var uploads = Path.Combine("wwwroot", "uploads");
                 // Bản phát hành lưu ảnh cạnh EXE. dotnet run dùng thư mục dự án.
                 var webRoot = File.Exists(Path.Combine(root, "wwwroot", "index.html"))
@@ -68,6 +79,32 @@ internal static class TournamentBackup
                 catch (Exception ex) { Console.Error.WriteLine($"Không dọn được {file}. {ex.Message}"); }
             }
         }
+    }
+
+    private static void BackupFirebird(string snapshot)
+    {
+        var gbak = Path.Combine(TournamentDatabase.Home, OperatingSystem.IsWindows() ? "gbak.exe" : "bin/gbak");
+        void RunTool(params string[] args)
+        {
+            var info = new ProcessStartInfo(gbak) { UseShellExecute = false, CreateNoWindow = true };
+            info.ArgumentList.Add("-user");
+            info.ArgumentList.Add("SYSDBA");
+            foreach (var arg in args) info.ArgumentList.Add(arg);
+            using var process = Process.Start(info) ?? throw new IOException("Không thể chạy gbak.");
+            process.WaitForExit();
+            if (process.ExitCode != 0) throw new IOException($"gbak báo lỗi {process.ExitCode}.");
+        }
+
+        var backup = snapshot + ".fbk";
+        try
+        {
+            // Dùng gbak để tạo và phục hồi thử. Chỉ đóng gói bản đã mở được.
+            RunTool("-b", "-g", TournamentDatabase.DatabaseFile, backup);
+            RunTool("-c", backup, snapshot);
+            using var restored = TournamentDatabase.Offline(snapshot);
+            TournamentDatabase.Validate(restored);
+        }
+        finally { File.Delete(backup); }
     }
 
     private static SqliteConnection Open(string path, SqliteOpenMode mode)

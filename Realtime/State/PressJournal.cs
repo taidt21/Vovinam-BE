@@ -37,7 +37,6 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
     private readonly Dictionary<string, CourtQueue> _courts = new();
     private readonly SemaphoreSlim _sqliteWriter = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
-    private FileStream? _owner;
     private long _sequence;
     private bool _stopping;
 
@@ -56,8 +55,6 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
     public async Task StartAsync(CancellationToken token)
     {
         Directory.CreateDirectory(Folder);
-        _owner = File.Open(Path.Combine(Folder, "writer.lock"), FileMode.OpenOrCreate,
-            FileAccess.ReadWrite, FileShare.None);
         // Phục hồi theo đúng thứ tự. Nếu một sân lỗi, giữ lại cả phần đuôi
         // của sân đó để thử lại. Không cho sân này dùng tỷ số cũ trong lúc chờ.
         foreach (var path in Directory.GetFiles(Folder, "*.press").Order(StringComparer.Ordinal))
@@ -144,7 +141,7 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
         try { await tail.Saved.Task.WaitAsync(TimeSpan.FromSeconds(1)); }
         catch (TimeoutException)
         {
-            throw new HubException("Điểm đang chờ lưu SQLite. Vui lòng thử lại khi đồng bộ xong.");
+            throw new HubException("Điểm đang chờ lưu vào cơ sở dữ liệu. Vui lòng thử lại khi đồng bộ xong.");
         }
     }
 
@@ -158,11 +155,7 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    // SQLite vẫn chỉ có một lượt ghi. Nhả ngay cả khi lỗi,
-                    // trước khi báo chậm, xóa tệp hoặc chờ lần thử tiếp theo.
-                    await _sqliteWriter.WaitAsync(token);
-                    try { await PersistAsync(item.Data, token); }
-                    finally { _sqliteWriter.Release(); }
+                    await PersistAsync(item.Data, token);
                     File.Delete(item.Path);
                     break;
                 }
@@ -198,9 +191,23 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        // BEGIN IMMEDIATE dùng timeout của kết nối, khác timeout câu lệnh EF.
-        ((Microsoft.Data.Sqlite.SqliteConnection)db.Database.GetDbConnection()).DefaultTimeout = 1;
-        db.Database.SetCommandTimeout(1);
+        if (db.Database.GetDbConnection() is Microsoft.Data.Sqlite.SqliteConnection sqlite)
+        {
+            sqlite.DefaultTimeout = 1;
+            db.Database.SetCommandTimeout(1);
+            await _sqliteWriter.WaitAsync(token);
+            try { await SaveEntryAsync(db, entry, token); }
+            finally { _sqliteWriter.Release(); }
+        }
+        else
+        {
+            // Một worker và một giao dịch riêng cho mỗi sân, không dùng khóa ghi SQLite.
+            await SaveEntryAsync(db, entry, token);
+        }
+    }
+
+    private static async Task SaveEntryAsync(ApplicationDbContext db, Entry entry, CancellationToken token)
+    {
         await using var tx = await db.Database.BeginTransactionAsync(token);
         // Nếu đã commit nhưng chưa kịp xóa tệp thì không áp lại tỷ số cũ.
         var id = Guid.Parse(entry.Press.Id);
@@ -247,6 +254,5 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
     public void Dispose()
     {
         _stop.Cancel();
-        _owner?.Dispose();
     }
 }

@@ -1,6 +1,6 @@
 # Backend Vovinam
 
-Dự án ASP.NET Core 8 dùng EF Core, SQLite và SignalR. Cổng đăng ký WordPress là hệ thống riêng. Dữ liệu đăng ký được chuyển vào ứng dụng qua tệp Excel.
+Dự án ASP.NET Core 8 dùng EF Core, Firebird Embedded 5.0, SQLite và SignalR. Cổng đăng ký WordPress là hệ thống riêng. Dữ liệu đăng ký được chuyển vào ứng dụng qua tệp Excel.
 
 ## Khởi động
 
@@ -12,6 +12,26 @@ dotnet run --project vovinam-backend.csproj --launch-profile http -- --LaunchBro
 ```
 
 Mở [Swagger](http://localhost:2004/swagger) trong chế độ Development. Bỏ đối số `--LaunchBrowser=false` để ứng dụng tự mở trình duyệt. Cấu hình LAN trong `appsettings.json` mặc định dùng cổng 2004. Xem [hướng dẫn chung](../README.md) nếu cần chạy giao diện hoặc xuất Windows.
+
+## Chuyển từ V8 sang Firebird Embedded 5.0.4 trên Windows x64
+
+1. Chờ các sân đồng bộ xong, kết thúc các lượt đang thi và dừng máy chủ. Sao lưu thư mục đang vận hành, gồm cả ảnh, cấu hình và các tệp đi kèm SQLite.
+2. Chạy `build-publish.bat` trong `vovinam-backend`. Lần đầu cần mạng để lấy NuGet và bộ Firebird Windows x64. Script kiểm tra SHA-256 và giữ gói trong `bin`. Có thể đặt trước [gói chính thức](https://github.com/FirebirdSQL/firebird/releases/download/v5.0.4/Firebird-5.0.4.1812-0-windows-x64.zip) tại `bin/Firebird-5.0.4.1812-0-windows-x64.zip`.
+3. Giữ nguyên thư mục `firebird` và tệp `firebird.enabled` cạnh EXE. Bản phát hành mới chưa có dữ liệu sẽ tạo Firebird khi mở lần đầu. Nếu có `vovinam.db`, ứng dụng tiếp tục dùng SQLite đến khi chuyển thành công.
+4. Để chuyển giải cũ, mở PowerShell tại thư mục chứa **cả** EXE mới và `vovinam.db` đang sử dụng, thường là `bin/publish`. Kiểm tra đúng thư mục giải. Chạy từng lệnh và chỉ tiếp tục khi lệnh trước thành công.
+
+```powershell
+.\vovinam-backend.exe --backup
+.\vovinam-backend.exe --use-firebird
+.\vovinam-backend.exe
+```
+
+Bộ chuyển đọc SQLite ở chế độ chỉ đọc và kiểm tra từng cột của 19 bảng trước khi kích hoạt. Nếu còn tệp phiếu chờ, hãy mở lại máy chủ cũ để lưu hết rồi dừng và thử lại. Không xóa phiếu thủ công. Khi chuyển xong, kiểm tra tên giải, danh sách, điểm và bảng huy chương trước khi thi đấu. Chỉ chạy một máy chủ và để dữ liệu trên ổ đĩa cục bộ có quyền ghi.
+
+- Sau khi chuyển, dữ liệu đang dùng là `vovinam.fdb` và dấu kích hoạt là `firebird.active`. Tệp `vovinam.db` cũ không nhận điểm mới. Nếu mất tệp Firebird, ứng dụng sẽ dừng để tránh dùng nhầm dữ liệu cũ.
+- Sao lưu bằng `--backup` sau khi dừng máy chủ. Bản Firebird dùng `gbak` để sao lưu rồi phục hồi thử, đóng gói `vovinam.fdb`, `firebird.active` và ảnh. Cấu hình và khóa đăng nhập phải giữ riêng. Phục hồi vào một thư mục phát hành **mới** đã dừng, giải nén đúng cấu trúc cạnh EXE, dùng lại cấu hình và kiểm tra trước khi thay bản đang dùng.
+- Nếu cần quay lại V8, dùng bản sao đầy đủ trước chuyển đổi. Dữ liệu phát sinh sau khi đổi sang Firebird không được đồng bộ ngược vào SQLite.
+- `dotnet run` không tự đóng gói thư viện gốc. Có thể trỏ biến môi trường `VOVINAM_FB_HOME` đến bộ Embedded 5.0 x64, chạy lệnh chuyển với DLL trong thư mục đầu ra. Mặc định môi trường phát triển vẫn sử dụng SQLite nếu chưa kích hoạt Firebird.
 
 ## Cấu trúc và quy ước
 
@@ -36,8 +56,8 @@ Mỗi thư mục trong `Features` tập hợp controller, kiểu dữ liệu tra
 
 ## Dữ liệu và triển khai
 
-- EF tự áp dụng migration khi khởi động. Khi đổi cấu trúc lưu trữ, tạo migration mới và kiểm tra nâng cấp trên bản sao. Giữ lịch sử migration cũ.
-- `vovinam.db` và thư mục `logs` nằm cạnh chương trình đang chạy. Bản Debug thông thường đặt chúng trong `bin/Debug/net8.0`. Ảnh do người dùng tải lên nằm trong `wwwroot/uploads` của ứng dụng đang chạy.
+- SQLite dùng migration EF khi khởi động. Firebird có phiên bản riêng trong bảng `VOVINAM_SCHEMA`, cần cập nhật DDL và bộ chuyển tương ứng khi sửa mô hình. Khi đổi cấu trúc lưu trữ, tạo migration mới và kiểm tra nâng cấp trên bản sao. Giữ lịch sử migration cũ.
+- `vovinam.fdb` hoặc `vovinam.db` và thư mục `logs` nằm cạnh chương trình đang chạy. Bản Debug thông thường đặt chúng trong `bin/Debug/net8.0`. Ảnh do người dùng tải lên nằm trong `wwwroot/uploads` của ứng dụng đang chạy.
 - Giữ kín `AdminAuth` và `Jwt`. Cấu hình triển khai có thể dùng biến môi trường `AdminAuth__Username`, `AdminAuth__Password` và `Jwt__Key`. Một số API đọc và thao tác lựa chọn thiết bị được dùng ở trang trọng tài, màn hình công khai. Chỉ vận hành trên mạng dành cho giải.
 - Script `scripts/publish.cjs` cần hai dự án cùng cấp và đã chạy `npm ci` ở frontend. Bản dựng tạm nằm trong `bin/.vovinam-publish-work`. Khi cài vào `bin/publish`, script giữ DB, log và ảnh đã tải lên. Lần đầu script chép cấu hình từ dự án. Khi phát hành lại, các tệp appsettings đã có trong bin/publish được giữ nguyên. Nếu bạn chủ động sửa cấu hình dự án, hãy đối chiếu và cập nhật các giá trị tương ứng ở máy chủ.
 - Nếu có thông báo phục hồi thất bại, giữ thư mục tạm và đối chiếu `previous` với `bin/publish` trước khi build lại. Xem [quy trình nâng cấp](../docs/HUONG-DAN.txt).
@@ -46,5 +66,5 @@ Mỗi thư mục trong `Features` tập hợp controller, kiểu dữ liệu tra
 ## Vận hành sân
 
 - Lệnh điều hành SignalR dành cho Admin và BanThuKy kiểm tra sân của tài khoản đã phân công. Trang xem, lựa chọn giám định và luồng gửi phiếu trọng tài tiếp tục hoạt động theo cơ chế cũ.
-- Sau khi khởi động lại, sân nạp tối đa 300 dòng nhật ký từ SQLite. Trận mở mới bằng SwitchCourtMatch có thêm mốc `logFromUtc` trong trạng thái trực tiếp để tách các lần đấu lại. Với bản lưu cũ thiếu mốc này, nhật ký được tra theo mã trận. Phiếu bấm chưa đạt đồng thuận trước lúc mất kết nối máy chủ không được chuyển sang phiên chấm mới.
+- Sau khi khởi động lại, sân nạp tối đa 300 dòng nhật ký từ cơ sở dữ liệu. Trận mở mới bằng SwitchCourtMatch có thêm mốc `logFromUtc` trong trạng thái trực tiếp để tách các lần đấu lại. Với bản lưu cũ thiếu mốc này, nhật ký được tra theo mã trận. Phiếu bấm chưa đạt đồng thuận trước lúc mất kết nối máy chủ không được chuyển sang phiên chấm mới.
 - Nhật ký vận hành chuyển tệp theo ngày khi ghi. Lệnh `--backup` chạy riêng trên máy chủ Windows đã dừng, xem [cách dùng](../docs/HUONG-DAN.txt).

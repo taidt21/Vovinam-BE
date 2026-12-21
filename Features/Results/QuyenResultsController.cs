@@ -34,6 +34,7 @@ public class QuyenResultsController : ControllerBase
     [HttpPut]
     public async Task<ActionResult<QuyenResultDto>> Upsert(QuyenResultUpsertDto dto)
     {
+        await using var tx = await _db.BeginCompetitionChangeAsync();
         var existing = await _db.QuyenResults.FirstOrDefaultAsync(r =>
             r.EventId == dto.EventId &&
             r.AthleteId == dto.AthleteId &&
@@ -61,6 +62,7 @@ public class QuyenResultsController : ControllerBase
         }
 
         await _db.SaveChangesAsync();
+        await tx.CommitAsync();
         return Ok(ToDto(existing));
     }
 
@@ -81,8 +83,10 @@ public class QuyenResultsController : ControllerBase
     public async Task<IActionResult> Standings(Guid? eventId, CancellationToken ct)
     {
         await _db.Database.OpenConnectionAsync(ct);
-        var connection = (Microsoft.Data.Sqlite.SqliteConnection)_db.Database.GetDbConnection();
-        await using var read = connection.BeginTransaction(deferred: true);
+        var connection = _db.Database.GetDbConnection();
+        await using var read = connection is Microsoft.Data.Sqlite.SqliteConnection sqlite
+            ? sqlite.BeginTransaction(deferred: true)
+            : await connection.BeginTransactionAsync(System.Data.IsolationLevel.Snapshot, ct);
         await using var tx = await _db.Database.UseTransactionAsync(read, ct);
         var settings = await _db.Tournaments.AsNoTracking().OrderBy(t => t.Id).FirstOrDefaultAsync(ct)
             ?? new Tournament();
@@ -127,7 +131,7 @@ public class QuyenResultsController : ControllerBase
     public async Task<IActionResult> DecideTie(Guid eventId, TieDecision decision,
         [FromServices] IHubContext<MatchHub> hub, CancellationToken ct)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await using var tx = await _db.BeginCompetitionChangeAsync(ct);
         var settings = await _db.Tournaments.AsNoTracking().OrderBy(t => t.Id).FirstOrDefaultAsync(ct) ?? new Tournament();
         var data = await ReadQuyen(eventId, ct);
         var tie = data.Rankings(settings.ChoPhepDongHangBaQuyen).GetValueOrDefault(eventId)?.Ties

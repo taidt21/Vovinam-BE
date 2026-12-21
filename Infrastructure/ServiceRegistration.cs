@@ -45,9 +45,9 @@ internal static class ServiceRegistration
             });
 
         // Giữ cơ sở dữ liệu cạnh file thực thi, kể cả khi khởi động qua shortcut.
-        var dbPath = Path.Combine(AppContext.BaseDirectory, "vovinam.db");
-        builder.Services.AddDbContext<ApplicationDbContext>(options =>
-            options.UseSqlite($"Data Source={dbPath}"));
+        var storage = TournamentDatabase.Select();
+        builder.Services.AddSingleton(storage);
+        builder.Services.AddDbContext<ApplicationDbContext>(storage.Configure);
     }
 
     internal static void AddPortalCors(this WebApplicationBuilder builder)

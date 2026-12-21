@@ -45,7 +45,7 @@ public class QuyenLuotHoanThanhController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> MarkDone(QuyenLuotHoanThanhUpsertDto dto)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync();
+        await using var tx = await _db.BeginCompetitionChangeAsync();
         var existing = await _db.QuyenLuotHoanThanhs.FirstOrDefaultAsync(x =>
             x.EventId == dto.EventId && x.AthleteId == dto.AthleteId && x.TeamId == dto.TeamId);
         if (dto.CourtId is not null)
@@ -97,7 +97,7 @@ public class QuyenLuotHoanThanhController : ControllerBase
         IActionResult result = Conflict("Lượt thi đã thay đổi. Hãy tải lại trước khi cho thi lại.");
         await store.WithCourtLockAsync(dto.CourtId, async () =>
         {
-            await using var tx = await _db.Database.BeginTransactionAsync();
+            await using var tx = await _db.BeginCompetitionChangeAsync();
             var snapshot = await _db.QuyenLiveSnapshots.FindAsync(dto.CourtId);
             var live = snapshot?.ReadPerformance(dto.EventId, dto.AthleteId, dto.TeamId);
             if (snapshot is null || live is null) return;
@@ -142,7 +142,7 @@ public class QuyenLuotHoanThanhController : ControllerBase
         IActionResult result = NoContent();
         await store.WithCourtLockAsync(dto.CourtId, async () =>
         {
-            await using var tx = await _db.Database.BeginTransactionAsync();
+            await using var tx = await _db.BeginCompetitionChangeAsync();
             var snapshot = await _db.QuyenLiveSnapshots.FindAsync(dto.CourtId);
             if (snapshot is null) return;
             var live = snapshot.ReadPerformance(dto.EventId, dto.AthleteId, dto.TeamId);
@@ -171,10 +171,12 @@ public class QuyenLuotHoanThanhController : ControllerBase
     public async Task<IActionResult> UnmarkDone(
         [FromQuery] Guid eventId, [FromQuery] Guid? athleteId, [FromQuery] Guid? teamId)
     {
+        await using var tx = await _db.BeginCompetitionChangeAsync();
         var existing = await _db.QuyenLuotHoanThanhs.Where(x =>
             x.EventId == eventId && x.AthleteId == athleteId && x.TeamId == teamId).ToListAsync();
         _db.QuyenLuotHoanThanhs.RemoveRange(existing);
         await _db.SaveChangesAsync();
+        await tx.CommitAsync();
         if (existing.Count > 0) await _hub.Clients.All.SendAsync("QuyenTurnsChanged");
         return NoContent();
     }

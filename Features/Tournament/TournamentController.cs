@@ -75,9 +75,9 @@ public class TournamentController : ControllerBase
         var existing = await tournaments.FirstOrDefaultAsync();
         if (existing != null) return existing;
 
-        // SQLite lấy khóa ghi khi mở transaction. Kiểm tra lại sau khóa
+        // Chỉ một lệnh được tạo giải tại một thời điểm. Kiểm tra lại sau khóa
         // vì một yêu cầu khác có thể vừa tạo giải trong khi ta chờ.
-        await using var transaction = await _db.Database.BeginTransactionAsync();
+        await using var transaction = await _db.BeginCompetitionChangeAsync();
         existing = await tournaments.FirstOrDefaultAsync();
         if (existing != null) return existing;
 

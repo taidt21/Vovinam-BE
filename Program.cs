@@ -2,6 +2,20 @@ using VovinamApi.Infrastructure;
 using VovinamApi.Hubs;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
+FileStream owner;
+try { owner = TournamentDatabase.AcquireOwner(); }
+catch (IOException ex)
+{
+    Console.Error.WriteLine(ex.Message);
+    Environment.ExitCode = 1;
+    return;
+}
+using var databaseLock = owner;
+if (args is ["--use-firebird"])
+{
+    Environment.ExitCode = TournamentDatabase.ConvertToFirebird();
+    return;
+}
 if (args is ["--backup"])
 {
     Environment.ExitCode = TournamentBackup.Run();
