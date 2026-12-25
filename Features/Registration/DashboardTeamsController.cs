@@ -71,7 +71,7 @@ public class DashboardTeamsController : ControllerBase
         return NoContent();
     }
 
-    // So trong C# theo đúng quy tắc của nhập Excel. lower() của SQLite bỏ qua chữ hoa có dấu.
+    // So trong C# theo đúng quy tắc của nhập Excel.
     private async Task<bool> NameTakenAsync(string name, Guid? except)
     {
         var key = RegistrationWorkbook.Identity(name);

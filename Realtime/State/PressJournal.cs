@@ -9,7 +9,7 @@ using VovinamApi.Models;
 
 namespace VovinamApi.Services;
 
-// Phiếu đã công bố phải tồn tại ngay cả khi SQLite đang bị khóa và máy chủ dừng.
+// Phiếu đã công bố phải tồn tại ngay cả khi cơ sở dữ liệu chưa ghi được và máy chủ dừng.
 // Mỗi tệp chứa một giao dịch. Thứ tự tên tệp là thứ tự chấm trong từng sân.
 public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchHub> hub,
     ILogger<PressJournal> logger) : IHostedService, IDisposable
@@ -35,7 +35,6 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
 
     // Chỉ khóa danh sách khi tra cứu, tạo hoặc đóng hàng đợi. Không giữ khóa khi ghi.
     private readonly Dictionary<string, CourtQueue> _courts = new();
-    private readonly SemaphoreSlim _sqliteWriter = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
     private long _sequence;
     private bool _stopping;
@@ -191,19 +190,8 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        if (db.Database.GetDbConnection() is Microsoft.Data.Sqlite.SqliteConnection sqlite)
-        {
-            sqlite.DefaultTimeout = 1;
-            db.Database.SetCommandTimeout(1);
-            await _sqliteWriter.WaitAsync(token);
-            try { await SaveEntryAsync(db, entry, token); }
-            finally { _sqliteWriter.Release(); }
-        }
-        else
-        {
-            // Một worker và một giao dịch riêng cho mỗi sân, không dùng khóa ghi SQLite.
-            await SaveEntryAsync(db, entry, token);
-        }
+        // Một worker và một giao dịch riêng cho mỗi sân.
+        await SaveEntryAsync(db, entry, token);
     }
 
     private static async Task SaveEntryAsync(ApplicationDbContext db, Entry entry, CancellationToken token)

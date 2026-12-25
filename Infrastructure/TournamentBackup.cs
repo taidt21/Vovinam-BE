@@ -1,6 +1,5 @@
 using System.IO.Compression;
 using System.Diagnostics;
-using Microsoft.Data.Sqlite;
 
 namespace VovinamApi.Infrastructure;
 
@@ -13,38 +12,20 @@ internal static class TournamentBackup
         var root = AppContext.BaseDirectory;
         var dir = Path.Combine(root, "backups");
         var name = $"Vovinam-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}";
-        var firebird = File.Exists(TournamentDatabase.Marker);
-        var snapshot = Path.Combine(dir, name + (firebird ? ".fdb" : ".db"));
+        var snapshot = Path.Combine(dir, name + ".fdb");
         var archive = Path.Combine(dir, name + ".zip");
         var pending = archive + ".tmp";
         try
         {
             Directory.CreateDirectory(dir);
             TournamentDatabase.CheckPending();
-            if (firebird)
-            {
-                TournamentDatabase.Select();
-                BackupFirebird(snapshot);
-            }
-            else
-            {
-                if (File.Exists(TournamentDatabase.DatabaseFile))
-                    throw new InvalidDataException("Thiếu firebird.active. Không sao lưu nhầm dữ liệu SQLite cũ.");
-                using (var source = Open(Path.Combine(root, "vovinam.db"), SqliteOpenMode.ReadOnly))
-                using (var copy = Open(snapshot, SqliteOpenMode.ReadWriteCreate))
-                {
-                    source.BackupDatabase(copy);
-                    using var check = copy.CreateCommand();
-                    check.CommandText = "PRAGMA integrity_check";
-                    if (check.ExecuteScalar() as string != "ok")
-                        throw new InvalidDataException("Bản sao SQLite không đạt kiểm tra toàn vẹn.");
-                }
-            }
+            TournamentDatabase.Open();
+            BackupFirebird(snapshot);
 
             using (var zip = ZipFile.Open(pending, ZipArchiveMode.Create))
             {
-                zip.CreateEntryFromFile(snapshot, firebird ? "vovinam.fdb" : "vovinam.db");
-                if (firebird) zip.CreateEntryFromFile(TournamentDatabase.Marker, "firebird.active");
+                zip.CreateEntryFromFile(snapshot, "vovinam.fdb");
+                zip.CreateEntryFromFile(TournamentDatabase.Marker, "firebird.active");
                 var uploads = Path.Combine("wwwroot", "uploads");
                 // Bản phát hành lưu ảnh cạnh EXE. dotnet run dùng thư mục dự án.
                 var webRoot = File.Exists(Path.Combine(root, "wwwroot", "index.html"))
@@ -73,7 +54,7 @@ internal static class TournamentBackup
         }
         finally
         {
-            foreach (var file in new[] { snapshot, snapshot + "-shm", snapshot + "-wal", pending })
+            foreach (var file in new[] { snapshot, pending })
             {
                 try { File.Delete(file); }
                 catch (Exception ex) { Console.Error.WriteLine($"Không dọn được {file}. {ex.Message}"); }
@@ -105,15 +86,5 @@ internal static class TournamentBackup
             TournamentDatabase.Validate(restored);
         }
         finally { File.Delete(backup); }
-    }
-
-    private static SqliteConnection Open(string path, SqliteOpenMode mode)
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path, Mode = mode, Pooling = false,
-        }.ToString());
-        connection.Open();
-        return connection;
     }
 }

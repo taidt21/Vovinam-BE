@@ -11,11 +11,6 @@ catch (IOException ex)
     return;
 }
 using var databaseLock = owner;
-if (args is ["--use-firebird"])
-{
-    Environment.ExitCode = TournamentDatabase.ConvertToFirebird();
-    return;
-}
 if (args is ["--backup"])
 {
     Environment.ExitCode = TournamentBackup.Run();

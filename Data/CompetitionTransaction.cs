@@ -12,19 +12,17 @@ internal static class CompetitionTransaction
     private static readonly SemaphoreSlim Changes = new(1, 1);
 
     internal static Task<IDbContextTransaction> BeginSnapshotAsync(this ApplicationDbContext db) =>
-        db.Database.IsSqlite() ? db.Database.BeginTransactionAsync()
-            : db.Database.BeginTransactionAsync(IsolationLevel.Snapshot);
+        db.Database.BeginTransactionAsync(IsolationLevel.Snapshot);
 
     internal static async Task<Change> BeginCompetitionChangeAsync(this ApplicationDbContext db,
         CancellationToken token = default)
     {
-        var gate = db.Database.IsSqlite() ? null : Changes;
-        if (gate != null) await gate.WaitAsync(token);
-        try { return new Change(await db.Database.BeginTransactionAsync(token), gate); }
-        catch { gate?.Release(); throw; }
+        await Changes.WaitAsync(token);
+        try { return new Change(await db.Database.BeginTransactionAsync(token), Changes); }
+        catch { Changes.Release(); throw; }
     }
 
-    internal sealed class Change(IDbContextTransaction tx, SemaphoreSlim? gate) : IAsyncDisposable
+    internal sealed class Change(IDbContextTransaction tx, SemaphoreSlim gate) : IAsyncDisposable
     {
         private SemaphoreSlim? _held = gate;
         private void Release() => Interlocked.Exchange(ref _held, null)?.Release();

@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using FirebirdSql.Data.FirebirdClient;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -9,17 +8,23 @@ using VovinamApi.Services;
 
 namespace VovinamApi.Infrastructure;
 
-internal sealed class TournamentDatabase(bool firebird)
+internal static class TournamentDatabase
 {
-    internal bool Firebird { get; } = firebird;
     private static readonly string Root = AppContext.BaseDirectory;
-    internal static readonly string SQLiteFile = Path.Combine(Root, "vovinam.db");
     internal static readonly string DatabaseFile = Path.Combine(Root, "vovinam.fdb");
     internal static readonly string Marker = Path.Combine(Root, "firebird.active");
     internal static readonly string Home = Path.GetFullPath(Environment.GetEnvironmentVariable("VOVINAM_FB_HOME")
-        ?? Path.Combine(Root, "firebird"));
+        ?? DefaultHome());
     private static readonly string Client = Path.Combine(Home, OperatingSystem.IsWindows()
         ? "fbclient.dll" : "lib/libfbclient.so.2");
+
+    // Bản phát hành có sẵn thư mục firebird. Khi chạy từ mã nguồn, dùng bộ do scripts/firebird-kit.cjs giải nén vào bin/firebird.
+    private static string DefaultHome()
+    {
+        var packaged = Path.Combine(Root, "firebird");
+        var development = Path.Combine(Root, "..", "..", "firebird");
+        return !Directory.Exists(packaged) && Directory.Exists(development) ? development : packaged;
+    }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool SetDllDirectory(string path);
@@ -47,7 +52,7 @@ internal sealed class TournamentDatabase(bool firebird)
     private static void LoadKit()
     {
         if (!File.Exists(Client) || !Environment.Is64BitProcess)
-            throw new InvalidOperationException($"Thiếu Firebird Embedded 5.0 x64 tại {Home}.");
+            throw new InvalidOperationException($"Thiếu Firebird Embedded 5.0 x64 tại {Home}. Khi chạy từ mã nguồn, chạy node scripts/firebird-kit.cjs trước.");
         // fbclient trên Linux dùng LC_CTYPE của tiến trình khi chuyển đổi đường dẫn UTF-8.
         if (OperatingSystem.IsLinux()) SetLocale(0, "");
         Environment.SetEnvironmentVariable("FIREBIRD", Home);
@@ -55,23 +60,20 @@ internal sealed class TournamentDatabase(bool firebird)
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
 
-    internal static TournamentDatabase Select()
+    // Mở dữ liệu đang có. Máy mới chưa có dữ liệu thì tạo giải trống.
+    internal static void Prepare()
     {
-        if (File.Exists(Marker))
-        {
-            if (!File.Exists(DatabaseFile))
-                throw new FileNotFoundException("Mất vovinam.fdb. Dừng để tránh mở nhầm giải SQLite cũ.");
-            LoadKit();
-            return new(true);
-        }
-        if (File.Exists(DatabaseFile))
+        if (!File.Exists(Marker) && !File.Exists(DatabaseFile)) Create();
+        else Open();
+    }
+
+    internal static void Open()
+    {
+        if (!File.Exists(DatabaseFile))
+            throw new FileNotFoundException("Không tìm thấy vovinam.fdb cạnh chương trình. Hãy kiểm tra đúng thư mục giải.");
+        if (!File.Exists(Marker))
             throw new InvalidDataException("Đã có vovinam.fdb nhưng thiếu firebird.active. Kiểm tra bản phục hồi.");
-        if (!File.Exists(SQLiteFile) && (File.Exists(SQLiteFile + "-wal") || File.Exists(SQLiteFile + "-shm")))
-            throw new InvalidDataException("Còn tệp phụ của SQLite nhưng thiếu vovinam.db. Kiểm tra dữ liệu trước khi chạy.");
-        if (File.Exists(SQLiteFile) || !File.Exists(Path.Combine(Root, "firebird.enabled")))
-            return new(false);
-        Create(false);
-        return new(true);
+        LoadKit();
     }
 
     private static string Connection(string file, bool pooling) => new FbConnectionStringBuilder
@@ -80,17 +82,14 @@ internal sealed class TournamentDatabase(bool firebird)
         UserID = "SYSDBA", Charset = "UTF8", Pooling = pooling
     }.ToString();
 
-    internal void Configure(DbContextOptionsBuilder options)
-    {
-        if (Firebird) options.UseFirebird(Connection(DatabaseFile, true));
-        else options.UseSqlite(new SqliteConnectionStringBuilder { DataSource = SQLiteFile }.ToString());
-    }
+    internal static void Configure(DbContextOptionsBuilder options) =>
+        options.UseFirebird(Connection(DatabaseFile, true));
 
     internal static ApplicationDbContext Offline(string file) =>
         new(new DbContextOptionsBuilder<ApplicationDbContext>().UseFirebird(Connection(file, false)).Options);
 
     // Mỗi phần tử nâng dữ liệu Firebird đang có lên một phiên bản. Chỉ thêm vào cuối, không sửa phần tử cũ.
-    // Viết cùng lúc với migration của SQLite. Cột mới chưa đọc ghi được trong cùng phần tử vừa tạo nó,
+    // Cột mới chưa đọc ghi được trong cùng phần tử vừa tạo nó,
     // cần điền dữ liệu thì tách thành phần tử kế tiếp. Ví dụ:
     //   ["ALTER TABLE \"Teams\" ADD \"GhiChu\" VARCHAR(200)"],
     private static readonly string[][] Upgrades = [];
@@ -159,24 +158,7 @@ internal sealed class TournamentDatabase(bool firebird)
             throw new InvalidDataException($"Dữ liệu Firebird thiếu cột {string.Join(", ", missing)}. Cần thêm bước nâng cấp.");
     }
 
-    internal static int ConvertToFirebird()
-    {
-        try
-        {
-            if (!File.Exists(SQLiteFile))
-                throw new FileNotFoundException("Thiếu vovinam.db cạnh chương trình. Hãy kiểm tra đúng thư mục giải.");
-            Create(true);
-            Console.WriteLine("Đã kích hoạt Firebird Embedded 5.0. Khởi động lại ứng dụng.");
-            return 0;
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"Không chuyển được dữ liệu. {ex.GetBaseException().Message}");
-            return 1;
-        }
-    }
-
-    private static void Create(bool import)
+    private static void Create()
     {
         CheckPending();
         if (File.Exists(DatabaseFile) || File.Exists(Marker))
@@ -197,7 +179,6 @@ internal sealed class TournamentDatabase(bool firebird)
                     """);
                 target.Database.ExecuteSqlRaw("CREATE TABLE VOVINAM_SCHEMA (VERSION_NO INTEGER NOT NULL)");
                 using var tx = target.Database.BeginTransaction();
-                if (import) TournamentImport.Copy(SQLiteFile, target);
                 target.Database.ExecuteSql($"INSERT INTO VOVINAM_SCHEMA VALUES ({CurrentSchema})");
                 tx.Commit();
             }

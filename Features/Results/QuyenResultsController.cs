@@ -24,15 +24,13 @@ public class QuyenResultsController : ControllerBase
     }
 
     // Đọc cùng một phiên bản dữ liệu cho bảng tổng sắp, biên bản và màn hình công bố.
-    // Giao dịch deferred của SQLite không giành khóa ghi với các sân đang chấm.
+    // Giao dịch snapshot không giành khóa ghi với các sân đang chấm.
     [HttpGet("~/api/results/standings")]
     public async Task<IActionResult> Standings(Guid? eventId, CancellationToken ct)
     {
         await _db.Database.OpenConnectionAsync(ct);
         var connection = _db.Database.GetDbConnection();
-        await using var read = connection is Microsoft.Data.Sqlite.SqliteConnection sqlite
-            ? sqlite.BeginTransaction(deferred: true)
-            : await connection.BeginTransactionAsync(System.Data.IsolationLevel.Snapshot, ct);
+        await using var read = await connection.BeginTransactionAsync(System.Data.IsolationLevel.Snapshot, ct);
         await using var tx = await _db.Database.UseTransactionAsync(read, ct);
         var settings = await _db.Tournaments.AsNoTracking().OrderBy(t => t.Id).FirstOrDefaultAsync(ct)
             ?? new Tournament();

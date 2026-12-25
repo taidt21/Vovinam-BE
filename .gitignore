@@ -365,8 +365,8 @@ wwwroot/uploads/
 wwwroot/index.html
 wwwroot/assets/
 *.local.txt
-vovinam.db
-vovinam.db-*
+vovinam.fdb
+firebird.active
 
 # Khóa JWT, mật khẩu quản trị và thiết bị giám định của riêng từng máy.
 appsettings.Local.json

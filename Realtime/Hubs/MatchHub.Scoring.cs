@@ -205,7 +205,7 @@ public partial class MatchHub
             };
         }
 
-        // Chốt theo thời điểm nhận phiếu, không loại phiếu do SQLite ghi xong sau còi.
+        // Chốt theo thời điểm nhận phiếu, không loại phiếu do cơ sở dữ liệu ghi xong sau còi.
         var entry = new PressJournal.Entry(courtId, matchId, (string?)state["matchRunId"],
             updated?.ToJsonString(), pressLog, scoreLog);
         await _store.Presses.PublishAsync(entry, async () =>

@@ -102,7 +102,7 @@ internal static class CourtSnapshots
     private static async Task RestoreLogAsync(ApplicationDbContext db, LiveCourtStateStore store,
         string courtId, Guid matchId, JsonObject state)
     {
-        // SQLite không sắp xếp được DateTimeOffset. Sắp xếp sau khi đọc như API xem lại.
+        // DateTimeOffset được lưu dạng chuỗi. Sắp xếp sau khi đọc như API xem lại.
         var rows = await db.MatchLogEntries.AsNoTracking()
             .Where(entry => entry.MatchId == matchId).ToListAsync();
         // Snapshot cũ chưa có mốc mở trận. Giữ lịch sử theo mã trận như màn hình xem lại.

@@ -6,7 +6,7 @@ namespace VovinamApi.Infrastructure;
 
 // Mỗi lượt quyền chỉ có một khóa điểm, một dấu hoàn thành, một kết quả và một phiếu cho mỗi giám định.
 // AthleteId hoặc TeamId để trống tùy nội dung, nên mỗi bảng cần hai chỉ mục có điều kiện.
-// Chạy sau mỗi lần mở dữ liệu, không đổi cấu trúc bảng: giải cũ trên SQLite và Firebird đều dùng được.
+// Chạy sau mỗi lần mở dữ liệu, không đổi cấu trúc bảng nên giải cũ vẫn dùng được.
 internal static class ScoreIndexes
 {
     private static readonly (string Table, string Extra)[] Tables =
@@ -19,9 +19,8 @@ internal static class ScoreIndexes
 
     internal static void Ensure(ApplicationDbContext db, ILogger logger)
     {
-        var existing = db.Database.SqlQueryRaw<string>(db.Database.IsSqlite()
-            ? "SELECT name AS \"Value\" FROM sqlite_master WHERE type = 'index'"
-            : "SELECT TRIM(RDB$INDEX_NAME) AS \"Value\" FROM RDB$INDICES").ToList().ToHashSet();
+        var existing = db.Database.SqlQueryRaw<string>(
+            "SELECT TRIM(RDB$INDEX_NAME) AS \"Value\" FROM RDB$INDICES").ToList().ToHashSet();
         foreach (var (table, extra) in Tables)
             foreach (var (owner, empty) in new[] { ("AthleteId", "TeamId"), ("TeamId", "AthleteId") })
             {

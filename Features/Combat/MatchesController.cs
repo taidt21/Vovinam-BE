@@ -65,10 +65,9 @@ public partial class MatchesController : ControllerBase
         var snapshot = await _db.MatchLiveSnapshots.FindAsync(id);
         var matchState = snapshot != null ? JsonNode.Parse(snapshot.StateJson) : null;
 
-        // .OrderBy(Luc) PHẢI đứng SAU ToListAsync() — SQLite không dịch
-        // được ORDER BY trên cột kiểu DateTimeOffset thành SQL hợp lệ
-        // (lỗi thật đã gặp: "SQLite does not support expressions of
-        // type 'DateTimeOffset' in ORDER BY clauses"). Đành lấy hết dữ
+        // .OrderBy(Luc) PHẢI đứng SAU ToListAsync() — cột DateTimeOffset
+        // được lưu dạng chuỗi, ORDER BY trong SQL sẽ so theo chữ chứ
+        // không theo thời gian. Đành lấy hết dữ
         // liệu về trước (số dòng log của 1 trận không nhiều, không đáng
         // lo hiệu năng), rồi sắp xếp lại trên C# (LINQ to Objects) thay
         // vì để EF dịch sang SQL.

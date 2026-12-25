@@ -72,33 +72,23 @@ public class ApplicationDbContext : DbContext
         // 1 sân không được có 2 người cùng là Giám định số N — nhiều người
         // ThuTuGiamDinh = null (dự bị/chưa gán) vẫn thoải mái tồn tại song
         // song vì filter loại các dòng null ra khỏi ràng buộc unique.
-        if (Database.IsSqlite())
-        {
-            builder.Entity<TrongTai>()
-                .HasIndex(t => new { t.CourtId, t.ThuTuGiamDinh })
-                .IsUnique()
-                .HasFilter("[ThuTuGiamDinh] IS NOT NULL");
-        }
-        else
-        {
-            // Firebird tạo chỉ mục có điều kiện trong TournamentDatabase.Create.
-            builder.Entity<TrongTai>().Property(t => t.CourtId).HasMaxLength(256);
-            builder.Entity<QuyenJudgeScore>().Property(s => s.GiamKhaoId).HasMaxLength(256);
-            builder.Entity<Athlete>().Property(a => a.HoTen).HasMaxLength(1024);
-            builder.Entity<Match>().Property(m => m.CourtId).HasMaxLength(256);
-            builder.Entity<Match>().Property(m => m.TrangThai).HasMaxLength(64);
-            // Điểm trong bằng chứng phân hạng phải có cùng cách biểu diễn với SQLite
-            // (7.0, 9.9, 8.11). DECIMAL(18,2) vừa đổi bằng chứng, vừa có thể làm tròn điểm cũ.
-            var score = new ValueConverter<decimal, string>(
-                x => x.ToString("0.0###########################", CultureInfo.InvariantCulture),
-                x => decimal.Parse(x, CultureInfo.InvariantCulture));
-            builder.Entity<QuyenJudgeScore>().Property(s => s.Diem).HasConversion(score).HasMaxLength(48);
-            builder.Entity<QuyenResult>().Property(s => s.Diem).HasConversion(score).HasMaxLength(48);
-            builder.Entity<QuyenResult>().Property(s => s.DiemTru).HasConversion(score).HasMaxLength(48);
-            // Giữ đủ độ chính xác khi hai lần sửa điểm sát nhau.
-            builder.Entity<QuyenJudgeScore>().Property(s => s.CapNhatLuc).HasConversion(t => t.Ticks, ticks => new DateTime(ticks));
-            builder.Entity<QuyenResult>().Property(s => s.CapNhatLuc).HasConversion(t => t.Ticks, ticks => new DateTime(ticks));
-        }
+        // Firebird tạo chỉ mục có điều kiện trong TournamentDatabase.Create.
+        builder.Entity<TrongTai>().Property(t => t.CourtId).HasMaxLength(256);
+        builder.Entity<QuyenJudgeScore>().Property(s => s.GiamKhaoId).HasMaxLength(256);
+        builder.Entity<Athlete>().Property(a => a.HoTen).HasMaxLength(1024);
+        builder.Entity<Match>().Property(m => m.CourtId).HasMaxLength(256);
+        builder.Entity<Match>().Property(m => m.TrangThai).HasMaxLength(64);
+        // Điểm trong bằng chứng phân hạng phải giữ nguyên cách biểu diễn
+        // (7.0, 9.9, 8.11). DECIMAL(18,2) vừa đổi bằng chứng, vừa có thể làm tròn điểm cũ.
+        var score = new ValueConverter<decimal, string>(
+            x => x.ToString("0.0###########################", CultureInfo.InvariantCulture),
+            x => decimal.Parse(x, CultureInfo.InvariantCulture));
+        builder.Entity<QuyenJudgeScore>().Property(s => s.Diem).HasConversion(score).HasMaxLength(48);
+        builder.Entity<QuyenResult>().Property(s => s.Diem).HasConversion(score).HasMaxLength(48);
+        builder.Entity<QuyenResult>().Property(s => s.DiemTru).HasConversion(score).HasMaxLength(48);
+        // Giữ đủ độ chính xác khi hai lần sửa điểm sát nhau.
+        builder.Entity<QuyenJudgeScore>().Property(s => s.CapNhatLuc).HasConversion(t => t.Ticks, ticks => new DateTime(ticks));
+        builder.Entity<QuyenResult>().Property(s => s.CapNhatLuc).HasConversion(t => t.Ticks, ticks => new DateTime(ticks));
 
         // QuyenJudgeScore/QuyenLuotHoanThanh/QuyenResult trước đây chỉ có
         // field Guid thường, không có khoá ngoại thật — DB không chặn được

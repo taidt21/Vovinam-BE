@@ -78,15 +78,13 @@ internal static class TournamentArchive
         return true;
     }
 
-    // Đọc mọi bảng ở cùng một thời điểm. Giao dịch deferred của SQLite không chặn các sân đang ghi.
+    // Đọc mọi bảng ở cùng một thời điểm. Giao dịch snapshot không chặn các sân đang ghi.
     internal static async Task<List<(string Name, JsonArray Rows)>> ReadAsync(ApplicationDbContext db, CancellationToken token)
     {
         CheckTables(db);
         await db.Database.OpenConnectionAsync(token);
         var connection = db.Database.GetDbConnection();
-        await using var read = connection is Microsoft.Data.Sqlite.SqliteConnection sqlite
-            ? sqlite.BeginTransaction(deferred: true)
-            : await connection.BeginTransactionAsync(System.Data.IsolationLevel.Snapshot, token);
+        await using var read = await connection.BeginTransactionAsync(System.Data.IsolationLevel.Snapshot, token);
         await using var tx = await db.Database.UseTransactionAsync(read, token);
         var result = new List<(string, JsonArray)>();
         foreach (var table in Tables)

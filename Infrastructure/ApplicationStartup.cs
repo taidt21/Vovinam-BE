@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using VovinamApi.Data;
 using VovinamApi.Services;
@@ -11,16 +10,8 @@ internal static class ApplicationStartup
     {
         using var scope = app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var storage = scope.ServiceProvider.GetRequiredService<TournamentDatabase>();
-        if (storage.Firebird)
-            TournamentDatabase.Upgrade(db, app.Logger);
-        else
-        {
-            db.Database.Migrate();
-            db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
-        }
+        TournamentDatabase.Upgrade(db, app.Logger);
         ScoreIndexes.Ensure(db, app.Logger);
-        app.Logger.LogInformation("Dữ liệu giải {Provider}", storage.Firebird ? "Firebird Embedded 5.0" : "SQLite");
         scope.ServiceProvider.GetRequiredService<LiveCourtStateStore>().Rules.Initialize(db);
     }
 

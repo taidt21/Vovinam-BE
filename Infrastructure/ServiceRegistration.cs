@@ -48,9 +48,8 @@ internal static class ServiceRegistration
             });
 
         // Giữ cơ sở dữ liệu cạnh file thực thi, kể cả khi khởi động qua shortcut.
-        var storage = TournamentDatabase.Select();
-        builder.Services.AddSingleton(storage);
-        builder.Services.AddDbContext<ApplicationDbContext>(storage.Configure);
+        TournamentDatabase.Prepare();
+        builder.Services.AddDbContext<ApplicationDbContext>(TournamentDatabase.Configure);
     }
 
     internal static void AddPortalCors(this WebApplicationBuilder builder)

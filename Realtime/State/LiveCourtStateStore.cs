@@ -54,7 +54,7 @@ public partial class LiveCourtStateStore
             await action();
         });
 
-    // Chỉ bấm đèn và xem trạng thái được phép đi trước phần ghi SQLite.
+    // Chỉ bấm đèn và xem trạng thái được phép đi trước phần ghi cơ sở dữ liệu.
     internal async Task WithLiveCourtLockAsync(string courtId, Func<Task> action)
     {
         var sem = _courtLocks.GetOrAdd(courtId, _ => new SemaphoreSlim(1, 1));

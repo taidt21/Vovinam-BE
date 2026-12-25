@@ -173,7 +173,7 @@ public partial class MatchHub
         return (JsonObject)state.DeepClone();
     }
 
-    // Một mã cho mỗi quãng đồng hồ chạy liên tục. Khi phục hồi từ SQLite,
+    // Một mã cho mỗi quãng đồng hồ chạy liên tục. Khi phục hồi từ cơ sở dữ liệu,
     // bắt đầu một phiên chấm mới, kể cả với snapshot từ phiên bản cũ.
     internal static void SetPressSession(JsonObject next, JsonNode? previous)
     {

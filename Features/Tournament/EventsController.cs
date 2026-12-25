@@ -116,7 +116,7 @@ public class EventsController : ControllerBase
         return NoContent();
     }
 
-    // So trong C# theo đúng quy tắc của nhập Excel. lower() của SQLite bỏ qua chữ hoa có dấu.
+    // So trong C# theo đúng quy tắc của nhập Excel.
     private async Task<bool> NameTakenAsync(EventUpsertDto dto, Guid? except)
     {
         var key = RegistrationWorkbook.Identity(dto.Ten);
