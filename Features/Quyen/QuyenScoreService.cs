@@ -8,7 +8,7 @@ using VovinamApi.Services.Results;
 
 namespace VovinamApi.Services;
 
-public sealed class QuyenScoreService(ApplicationDbContext db, IHubContext<MatchHub> hub)
+public sealed class QuyenScoreService(ApplicationDbContext db, IHubContext<MatchHub> hub, LiveCourtStateStore courts)
 {
     internal async Task<IEnumerable<QuyenJudgeScoreDto>> GetAll()
     {
@@ -130,14 +130,35 @@ public sealed class QuyenScoreService(ApplicationDbContext db, IHubContext<Match
     internal async Task<CommandResult<bool>> Lock(QuyenScoreLockDto dto)
     {
         await using var tx = await db.BeginCompetitionChangeAsync();
+        var removed = 0;
         var existing = await db.QuyenScoreLocks.FirstOrDefaultAsync(l =>
             l.EventId == dto.EventId && l.AthleteId == dto.AthleteId && l.TeamId == dto.TeamId);
         if (existing == null)
         {
-            var judgeCount = await db.QuyenJudgeScores.Where(s => s.EventId == dto.EventId
-                && s.AthleteId == dto.AthleteId && s.TeamId == dto.TeamId && s.GiamKhaoId.Trim() != "")
-                .Select(s => s.GiamKhaoId).Distinct().CountAsync();
-            if (judgeCount != 5) return CommandResult<bool>.Conflict("Cần đủ điểm của đúng 5 giám định để khoá.");
+            var scores = await db.QuyenJudgeScores.Where(s => s.EventId == dto.EventId
+                && s.AthleteId == dto.AthleteId && s.TeamId == dto.TeamId).ToListAsync();
+            var turns = await db.QuyenLiveSnapshots.AsNoTracking().ToListAsync();
+            var turn = turns.Find(q => q.ReadPerformance(dto.EventId, dto.AthleteId, dto.TeamId) != null);
+            if (turn != null)
+            {
+                // Chỉ tính 5 người đang ngồi vị trí 1-5. Phiếu của người đã được thay chỉ bị bỏ
+                // khi đã đủ 5 phiếu, nên xếp nhầm người vẫn đổi lại được mà không mất điểm.
+                var panel = courts.Rules.Current.Judges.Where(j => j.Value.Court == turn.CourtId)
+                    .ToDictionary(j => j.Key, j => j.Value.Position);
+                var valid = scores.Where(s => Guid.TryParse(s.GiamKhaoId, out var id)
+                    && panel.GetValueOrDefault(id) is >= 1 and <= 5).ToList();
+                var scored = valid.Select(s => panel[Guid.Parse(s.GiamKhaoId)]).ToHashSet();
+                var missing = Enumerable.Range(1, 5).Where(position => !scored.Contains(position)).ToList();
+                if (missing.Count > 0)
+                    return CommandResult<bool>.Conflict("Chưa đủ điểm của 5 giám định đang ngồi sân. " +
+                        $"Còn thiếu Giám định {string.Join(", ", missing)}.");
+                var extra = scores.Except(valid).ToList();
+                db.QuyenJudgeScores.RemoveRange(extra);
+                removed = extra.Count;
+            }
+            else if (scores.Where(s => !string.IsNullOrWhiteSpace(s.GiamKhaoId))
+                         .Select(s => s.GiamKhaoId).Distinct().Count() != 5)
+                return CommandResult<bool>.Conflict("Cần đủ điểm của đúng 5 giám định để khoá.");
             db.QuyenScoreLocks.Add(new QuyenScoreLock
             {
                 Id = Guid.NewGuid(),
@@ -149,6 +170,7 @@ public sealed class QuyenScoreService(ApplicationDbContext db, IHubContext<Match
             await db.SaveChangesAsync();
         }
         await tx.CommitAsync();
+        if (removed > 0) await NotifyChanged(dto.EventId, dto.AthleteId, dto.TeamId);
         if (existing == null) await NotifyChanged(dto.EventId, dto.AthleteId, dto.TeamId, "lock");
         return CommandResult<bool>.Success(existing == null);
     }

@@ -3,6 +3,7 @@ using VovinamApi.Data;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VovinamApi.Services;
 
 namespace VovinamApi.Hubs;
 
@@ -20,6 +21,7 @@ public partial class MatchHub
     [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public async Task PublishQuyenState(string courtId, JsonElement quyenState)
     {
+        var receivedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         EnsureAssignedCourt(courtId);
         if (JsonNode.Parse(quyenState.GetRawText()) is not JsonObject node)
             throw new HubException("Thiếu dữ liệu lượt thi.");
@@ -75,6 +77,7 @@ public partial class MatchHub
                     throw new HubException("Trạng thái lượt thi đã thay đổi.");
             }
 
+            QuyenClock.Apply(node, live, receivedAt);
             node["orderId"] = order.Id.ToString();
             node["capNhatLuc"] = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 ((long?)live?["capNhatLuc"] ?? 0) + 1);
@@ -85,7 +88,7 @@ public partial class MatchHub
                     .Select(x => new { hoTen = x.HoTen, namSinh = x.NamSinh }).ToListAsync();
                 order.RosterJson = JsonSerializer.Serialize(roster);
             }
-            await LuuQuyenSnapshotAsync(node);
+            await CourtSnapshots.SaveQuyenAsync(_db, node);
             await tx.CommitAsync();
             _store.SetQuyenState(courtId, node);
             var group = Clients.Group(GroupName(courtId));

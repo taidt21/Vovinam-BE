@@ -70,4 +70,7 @@ Mỗi thư mục trong `Features` tập hợp controller, kiểu dữ liệu tra
 
 - Lệnh điều hành SignalR dành cho Admin và BanThuKy và các API REST thay đổi dữ liệu của sân đều kiểm tra sân của tài khoản đã phân công. Thư ký chưa gán sân thao tác được trên mọi sân. Phiếu của giám định phải kèm mã thiết bị đã nhận tên.
 - Sau khi khởi động lại, sân nạp tối đa 300 dòng nhật ký từ cơ sở dữ liệu. Trận mở mới bằng SwitchCourtMatch có thêm mốc `logFromUtc` trong trạng thái trực tiếp để tách các lần đấu lại. Với bản lưu cũ thiếu mốc này, nhật ký được tra theo mã trận. Phiếu bấm chưa đạt đồng thuận trước lúc mất kết nối máy chủ không được chuyển sang phiên chấm mới.
+- Máy chủ giữ đồng hồ. `CombatClock` và `QuyenClock` tính thời gian lúc bắt đầu, tạm dừng và kết thúc, bỏ qua mốc giờ trình duyệt gửi lên. `CourtClockService` tự kết thúc hiệp và xử lý hết 60 giây y tế, kể cả khi trang thư ký đã đóng. Trang thư ký reo chuông theo sự kiện `RoundTimeUp`.
+- Máy chủ khởi động lại thì trận hoặc lượt quyền đang chạy chuyển sang tạm dừng, thư ký bấm Tiếp tục. Thời gian máy chủ ngừng không bị trừ vào giờ thi đấu hay giờ y tế. Mốc hoạt động cuối ghi mỗi giây vào `clock-alive.txt` cạnh cơ sở dữ liệu.
+- Khóa điểm quyền chỉ tính 5 giám định đang ngồi vị trí 1-5 của sân. Phiếu của người đã được thay bị bỏ khi khóa.
 - Nhật ký vận hành chuyển tệp theo ngày khi ghi. Lệnh `--backup` chạy riêng trên máy chủ Windows đã dừng, xem [cách dùng](../docs/HUONG-DAN.txt).

@@ -78,7 +78,7 @@ public partial class MatchHub
 
     // Ghi người thắng và đóng phiên trong cùng bản trạng thái với điểm quyết định.
     // Trận vẫn chờ thư ký xác nhận trước khi chuyển người thắng sang vòng sau.
-    private static void ApplyScoreWin(JsonObject next, string? judgeSide = null)
+    internal static void ApplyScoreWin(JsonObject next, string? judgeSide = null)
     {
         var gap = (long)((int?)next["diemChinhThucDo"] ?? 0) - ((int?)next["diemChinhThucXanh"] ?? 0);
         if (Math.Abs(gap) >= 10)

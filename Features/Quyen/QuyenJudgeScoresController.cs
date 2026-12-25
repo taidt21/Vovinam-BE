@@ -45,7 +45,7 @@ public class QuyenJudgeScoresController(QuyenScoreService scores, ApplicationDbC
         var rules = courts.Rules.Current;
         if (!Guid.TryParse(dto.GiamKhaoId, out var judgeId) || !rules.OwnsDevice(judgeId, device))
             return this.CourtDenied(MatchHub.UnknownDevice);
-        if (rules.Find(judgeId, dto.CourtId ?? "") is not { } judge)
+        if (rules.Find(judgeId, dto.CourtId ?? "") is not { Position: >= 1 and <= 5 } judge)
             return this.CourtDenied("Bạn chưa được xếp vị trí giám định trên sân này.");
         dto.GiamKhaoId = judgeId.ToString();
         dto.TenGiamKhao = judge.Name;

@@ -56,7 +56,7 @@ public sealed class TournamentResetGate : IAsyncActionFilter, IHubFilter
         }
     }
 
-    private bool TryEnter()
+    internal bool TryEnter()
     {
         lock (_sync)
         {
@@ -66,7 +66,7 @@ public sealed class TournamentResetGate : IAsyncActionFilter, IHubFilter
         }
     }
 
-    private void Leave()
+    internal void Leave()
     {
         lock (_sync)
         {

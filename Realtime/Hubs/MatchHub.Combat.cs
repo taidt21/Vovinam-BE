@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VovinamApi.Models;
+using VovinamApi.Services;
 
 namespace VovinamApi.Hubs;
 
@@ -62,7 +63,7 @@ public partial class MatchHub
                 current.TrangThai = "cho_thi";
                 await _db.MatchLiveSnapshots.Where(s => s.Id == current.Id).ExecuteDeleteAsync();
             }
-            if (next != null) await LuuSnapshotAsync(next);
+            if (next != null) await CourtSnapshots.SaveMatchAsync(_db, next);
             else await _db.SaveChangesAsync();
             await tx.CommitAsync();
 
@@ -153,6 +154,8 @@ public partial class MatchHub
                 return;
             }
             initial["matchRunId"] = Guid.NewGuid().ToString("N");
+            // Thời gian còn lại do thư ký nhập tay, mốc bắt đầu tính giờ theo máy chủ.
+            initial["capNhatDongHoLuc"] = (double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             await PersistMatchUpdate(courtId, initial);
             await Clients.Group(GroupName(courtId)).SendAsync("MatchStateUpdated", courtId, initial);
         });
@@ -170,7 +173,7 @@ public partial class MatchHub
 
     // Một mã cho mỗi quãng đồng hồ chạy liên tục. Khi phục hồi từ SQLite,
     // bắt đầu một phiên chấm mới, kể cả với snapshot từ phiên bản cũ.
-    private static void SetPressSession(JsonObject next, JsonNode? previous)
+    internal static void SetPressSession(JsonObject next, JsonNode? previous)
     {
         // Xét cả khi tiếp tục, trừ điểm hoặc khôi phục bản lưu cũ. Không tự kết
         // thúc lại khi thư ký chọn "Bấm nhầm, chọn lại" và đang sửa ở trạng thái tạm dừng.
@@ -191,19 +194,18 @@ public partial class MatchHub
         next["pressSessionId"] = session;
     }
 
-    private async Task PersistMatchUpdate(string courtId, JsonObject next)
-    {
-        SetPressSession(next, _store.GetMatchState(courtId));
-        next["capNhatLuc"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        await LuuSnapshotAsync(next);
-        _store.SetMatchState(courtId, next);
-    }
+    private Task PersistMatchUpdate(string courtId, JsonObject next) =>
+        CourtSnapshots.CommitMatchAsync(_db, _store, courtId, next);
 
     [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
     public Task PatchMatchState(string courtId, string matchId, string? runId, JsonObject changes,
-        JsonObject expected, string? scoreAction) => _store.WithCourtLockAsync(courtId, async () =>
+        JsonObject expected, string? scoreAction)
+    {
+        var receivedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        return _store.WithCourtLockAsync(courtId, async () =>
         {
             var next = CopyCurrentMatch(courtId, matchId, runId);
+            var current = (JsonObject)_store.GetMatchState(courtId)!;
             foreach (var field in expected)
                 if (!JsonNode.DeepEquals(next[field.Key], field.Value))
                     throw new HubException("Trạng thái sân vừa thay đổi.");
@@ -236,9 +238,13 @@ public partial class MatchHub
                 case null: break;
                 default: throw new HubException("Thao tác điểm không hợp lệ.");
             }
+            // Bỏ qua mọi mốc giờ máy thư ký gửi lên.
+            CombatClock.Apply(next, current, changes.ContainsKey("hetHiepLuc"), receivedAt,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             await PersistMatchUpdate(courtId, next);
             await Clients.Group(GroupName(courtId)).SendAsync("MatchStateUpdated", courtId, next);
         });
+    }
 
     // xoaLuuTru: mặc định true (giữ nguyên hành vi cũ — "Bỏ, cho sân
     // nghỉ" hoặc "Đấu lại từ đầu" thì xoá hẳn, không có gì đáng xem lại

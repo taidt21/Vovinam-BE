@@ -12,30 +12,29 @@ public partial class LiveCourtStateStore
     // thêm — khớp đúng logic tinhThoiGianConLai() bên frontend.
     public double? ComputeRemainingSeconds(string courtId)
     {
-        if (!_courts.TryGetValue(courtId, out var state) || state.MatchState == null) return null;
-        var ms = state.MatchState;
+        if (GetMatchState(courtId) is not { } state || state["thoiGianConLaiGiay"] == null
+            || state["capNhatDongHoLuc"] == null) return null;
+        return CombatClock.Remaining(state, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    }
 
-        var trangThaiNode = ms["trangThai"];
-        var conLaiNode = ms["thoiGianConLaiGiay"];
-        var capNhatNode = ms["capNhatDongHoLuc"];
-        if (trangThaiNode == null || conLaiNode == null || capNhatNode == null) return null;
+    internal IEnumerable<(string Court, JsonObject State)> LiveMatches() => _courts
+        .Where(court => court.Value.MatchState is JsonObject)
+        .Select(court => (court.Key, (JsonObject)court.Value.MatchState!));
 
-        try
-        {
-            var trangThai = trangThaiNode.GetValue<string>();
-            var conLai = conLaiNode.GetValue<double>();
-            var capNhat = capNhatNode.GetValue<double>();
+    internal bool HasRunningClock() => _courts.Values.Any(court =>
+        (string?)court.MatchState?["trangThai"] is "dang_thi" or "y_te"
+        || (string?)court.QuyenState?["trangThai"] == "dang_thi");
 
-            if (trangThai != "dang_thi" && trangThai != "nghi_giua_hiep") return conLai;
+    // Lần cuối tiến trình trước còn hoạt động. 0 nếu không rõ.
+    internal long LastAlive { get; set; }
+    private readonly long _startedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var elapsed = (nowMs - capNhat) / 1000.0;
-            return Math.Max(0, conLai - elapsed);
-        }
-        catch
-        {
-            return null;
-        }
+    // Bản lưu của tiến trình trước dừng tại mốc LastAlive, hoặc lần ghi cuối nếu mới hơn.
+    // Bản lưu của chính tiến trình này (trận vừa chuyển sân) thì đồng hồ vẫn chạy tới bây giờ.
+    internal long StoppedAt(JsonNode state, long now)
+    {
+        var savedAt = (long)CombatClock.Number(state["capNhatLuc"]);
+        return savedAt >= _startedAt ? now : Math.Min(now, Math.Max(LastAlive, savedAt));
     }
 
     // MM:SS ở đây là số giây CÒN LẠI — đúng số mà đồng hồ đếm ngược trên
@@ -55,7 +54,7 @@ public partial class LiveCourtStateStore
         try
         {
             var hiep = hiepNode.GetValue<int>();
-            var totalSeconds = (int)Math.Round(currentRemaining.Value);
+            var totalSeconds = (int)Math.Ceiling(currentRemaining.Value);
             var mm = totalSeconds / 60;
             var ss = totalSeconds % 60;
             return $"Hiệp {hiep} - {mm:D2}:{ss:D2}";
