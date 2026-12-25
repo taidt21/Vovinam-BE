@@ -167,23 +167,4 @@ public class QuyenLuotHoanThanhController : ControllerBase
         });
         return result;
     }
-
-    // Cho thi lại = bỏ đánh dấu "đã xong" — không bỏ thì lịch tự động vẫn
-    // coi lượt này đã hoàn thành, không đưa lại vào hàng chờ.
-    [Authorize(Roles = "Admin,BanThuKy")]
-    [HttpDelete]
-    public async Task<IActionResult> UnmarkDone(
-        [FromQuery] Guid eventId, [FromQuery] Guid? athleteId, [FromQuery] Guid? teamId)
-    {
-        if (User.AssignedCourt() is string court && !await _db.IsPerformingOnCourtAsync(court, eventId, athleteId, teamId))
-            return this.CourtDenied(QuyenCourtAccess.Denied);
-        await using var tx = await _db.BeginCompetitionChangeAsync();
-        var existing = await _db.QuyenLuotHoanThanhs.Where(x =>
-            x.EventId == eventId && x.AthleteId == athleteId && x.TeamId == teamId).ToListAsync();
-        _db.QuyenLuotHoanThanhs.RemoveRange(existing);
-        await _db.SaveChangesAsync();
-        await tx.CommitAsync();
-        if (existing.Count > 0) await _hub.Clients.All.SendAsync("QuyenTurnsChanged");
-        return NoContent();
-    }
 }

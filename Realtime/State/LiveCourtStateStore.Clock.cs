@@ -36,32 +36,4 @@ public partial class LiveCourtStateStore
         var savedAt = (long)CombatClock.Number(state["capNhatLuc"]);
         return savedAt >= _startedAt ? now : Math.Min(now, Math.Max(LastAlive, savedAt));
     }
-
-    // MM:SS ở đây là số giây CÒN LẠI — đúng số mà đồng hồ đếm ngược trên
-    // màn hình đang hiện tại đúng thời điểm ghi log, không phải số giây
-    // đã trôi từ đầu hiệp.
-    private string? ComputeMatchTimeLabel(string courtId)
-    {
-        if (!_courts.TryGetValue(courtId, out var state) || state.MatchState == null) return null;
-        var ms = state.MatchState;
-
-        var hiepNode = ms["hiepHienTai"];
-        if (hiepNode == null) return null;
-
-        var currentRemaining = ComputeRemainingSeconds(courtId);
-        if (currentRemaining == null) return null;
-
-        try
-        {
-            var hiep = hiepNode.GetValue<int>();
-            var totalSeconds = (int)Math.Ceiling(currentRemaining.Value);
-            var mm = totalSeconds / 60;
-            var ss = totalSeconds % 60;
-            return $"Hiệp {hiep} - {mm:D2}:{ss:D2}";
-        }
-        catch
-        {
-            return null;
-        }
-    }
 }

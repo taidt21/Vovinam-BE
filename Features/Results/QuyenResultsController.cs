@@ -23,60 +23,6 @@ public class QuyenResultsController : ControllerBase
         _db = db;
     }
 
-    [HttpGet]
-    public async Task<ActionResult<List<QuyenResultDto>>> GetAll()
-    {
-        var results = await _db.QuyenResults.ToListAsync();
-        return Ok(results.Select(ToDto));
-    }
-
-    [Authorize(Roles = "Admin")]
-    [HttpPut]
-    public async Task<ActionResult<QuyenResultDto>> Upsert(QuyenResultUpsertDto dto)
-    {
-        await using var tx = await _db.BeginCompetitionChangeAsync();
-        var existing = await _db.QuyenResults.FirstOrDefaultAsync(r =>
-            r.EventId == dto.EventId &&
-            r.AthleteId == dto.AthleteId &&
-            r.TeamId == dto.TeamId);
-
-        if (existing != null)
-        {
-            existing.Diem = dto.Diem;
-            existing.DiemTru = dto.DiemTru;
-            existing.CapNhatLuc = DateTime.UtcNow;
-        }
-        else
-        {
-            existing = new QuyenResult
-            {
-                Id = Guid.NewGuid(),
-                EventId = dto.EventId,
-                AthleteId = dto.AthleteId,
-                TeamId = dto.TeamId,
-                Diem = dto.Diem,
-                DiemTru = dto.DiemTru,
-                CapNhatLuc = DateTime.UtcNow,
-            };
-            _db.QuyenResults.Add(existing);
-        }
-
-        await _db.SaveChangesAsync();
-        await tx.CommitAsync();
-        return Ok(ToDto(existing));
-    }
-
-    private static QuyenResultDto ToDto(QuyenResult r) => new()
-    {
-        Id = r.Id,
-        EventId = r.EventId,
-        AthleteId = r.AthleteId,
-        TeamId = r.TeamId,
-        Diem = r.Diem,
-        DiemTru = r.DiemTru,
-        CapNhatLuc = r.CapNhatLuc,
-    };
-
     // Đọc cùng một phiên bản dữ liệu cho bảng tổng sắp, biên bản và màn hình công bố.
     // Giao dịch deferred của SQLite không giành khóa ghi với các sân đang chấm.
     [HttpGet("~/api/results/standings")]

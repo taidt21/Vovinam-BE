@@ -94,32 +94,5 @@ public partial class MatchHub : Hub
         });
     }
 
-    // BTC bấm "X" gỡ trận/lượt đang chờ ở ĐÚNG 1 bên (doi_khang hoặc
-    // quyen) tại 1 sân — dọn sạch trạng thái sống của đúng bên đó và tạm
-    // ngưng tự động nhận trận/lượt kế tiếp CHO ĐÚNG bên đó, bên còn lại
-    // không bị đụng tới. Bắt đầu thủ công 1 trận/lượt mới (bên tương ứng)
-    // sẽ tự tắt lại cờ này khi mở trận hoặc lượt quyền.
-    [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin,BanThuKy")]
-    public async Task SetCourtResting(string courtId, string mode, bool dangNghi)
-    {
-        EnsureAssignedCourt(courtId);
-        if (mode != "doi_khang" && mode != "quyen") return;
-        if (mode == "doi_khang")
-        {
-            if (dangNghi)
-            {
-                await ClearMatchState(courtId);
-                // ClearMatchState broadcast cho OthersInGroup vì các flow cũ
-                // thường tự clear optimistic ở caller. Riêng SetCourtResting
-                // là command authoritative duy nhất nên caller cũng phải nhận clear.
-                await Clients.Caller.SendAsync("MatchStateCleared", courtId);
-            }
-        }
-        else if (dangNghi)
-            throw new HubException("Hãy tải lại trang thư ký trước khi bỏ lượt quyền.");
-        if (mode == "doi_khang") _store.SetDangNghiDoiKhang(courtId, dangNghi);
-        else _store.SetDangNghiQuyen(courtId, dangNghi);
-        await Clients.Group(GroupName(courtId)).SendAsync("CourtRestingUpdated", courtId, mode, dangNghi);
-    }
     internal static string GroupName(string courtId) => $"court-{courtId}";
 }

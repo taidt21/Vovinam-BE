@@ -98,10 +98,6 @@ public partial class MatchHub
         next.Remove("pressSessionId");
     }
 
-    // Thiết bị còn mở bản cũ chưa gửi kèm mã hiệp/phiên đang thấy trên màn hình.
-    public Task PressLight(string courtId, string giamDinhId, string tenTrongTai, string mau, int diem, string? matchTimeLabel = null)
-        => Clients.Caller.SendAsync("PressRejected", "Hãy tải lại trang trọng tài để đồng bộ phiên chấm.");
-
     public async Task<string?> PressLightForRound(string courtId, Guid matchId, int round, string sessionId,
         Guid judgeId, string color, int points, string? matchTimeLabel, string? deviceToken)
     {

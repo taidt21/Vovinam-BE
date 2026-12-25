@@ -48,23 +48,6 @@ public partial class LiveCourtStateStore
         }
     }
 
-    public LogEntry AddLog(string courtId, string noiDung, string? giamDinhId = null, string? matchTimeLabel = null)
-    {
-        var entry = new LogEntry
-        {
-            Luc = DateTimeOffset.UtcNow,
-            NoiDung = noiDung,
-            // Ưu tiên nhãn client tự tính gửi lên (đáng tin hơn — client
-            // luôn có sẵn state đầy đủ ngay lúc đó). Chỉ tự tính lại ở
-            // đây nếu client không gửi kèm (tương thích ngược, phòng có
-            // lời gọi cũ nào chưa cập nhật).
-            MatchTimeLabel = matchTimeLabel ?? ComputeMatchTimeLabel(courtId),
-            GiamDinhId = giamDinhId,
-        };
-        AppendLog(courtId, entry);
-        return entry;
-    }
-
     public void AppendLog(string courtId, LogEntry entry)
     {
         var log = _logs.GetOrAdd(courtId, _ => new List<LogEntry>());
