@@ -6,14 +6,29 @@ public partial class LiveCourtStateStore
 {
     // ===== Bấm đèn đối kháng =====
     internal sealed record JudgePress(Guid JudgeId, long Assignment, int Points, DateTimeOffset ReceivedAt);
-    public sealed record ScoredAction(DateTimeOffset StartedAt, IReadOnlyList<Guid> JudgeIds);
+
+    // Đòn đã ghi điểm. Còn trong cửa sổ đồng thuận thì phiếu đến sau vẫn có thể đổi mức điểm.
+    internal sealed record ScoredAction(DateTimeOffset StartedAt, IReadOnlyList<JudgePress> Votes, int Points)
+    {
+        internal bool Accepts(Guid judgeId, DateTimeOffset at, TimeSpan duration) =>
+            Votes.Count < 5 && StartedAt >= at - duration && Votes.All(vote => vote.JudgeId != judgeId);
+    }
+
+    // Mức nào nhiều phiếu hơn thì lấy mức đó. Bằng phiếu (2-2) thì giữ mức đã ghi.
+    internal static int Majority(IReadOnlyList<JudgePress> votes, int current)
+    {
+        var two = votes.Count(vote => vote.Points == 2);
+        var one = votes.Count - two;
+        return two == one ? current : two > one ? 2 : 1;
+    }
 
     // Votes chỉ chứa phiếu cho đòn mới. LastScore dùng để nhận diện phiếu đến sau.
+    // Correction là số điểm phải cộng thêm (hoặc trừ đi) khi phiếu bổ sung đổi mức của đòn đã ghi.
     internal sealed record PressWindow(string SessionId, IReadOnlyList<JudgePress> Votes,
-        ScoredAction? LastScore = null, bool IsSupplemental = false)
+        ScoredAction? LastScore = null, bool IsSupplemental = false, int Correction = 0)
     {
-        // Với ba trọng tài riêng biệt, ít nhất hai phiếu +2 mới được tính hai điểm.
-        public int Points => Votes.Count < 3 ? 0 : (Votes.Count(vote => vote.Points == 2) >= 2 ? 2 : 1);
+        // Đủ ba trọng tài riêng biệt là ghi điểm ngay, theo mức có nhiều phiếu hơn.
+        public int Points => Votes.Count < 3 ? 0 : Majority(Votes, 0);
     }
 
     private readonly ConcurrentDictionary<string, PressWindow> _pressWindows = new();
@@ -38,10 +53,12 @@ public partial class LiveCourtStateStore
 
         // GĐ chưa tham gia đòn vừa chốt chỉ bổ sung đèn lần đầu trong cửa sổ cũ.
         // Giữ nguyên mốc thời gian và các phiếu bấm lại của những người khác.
-        if (last != null && !last.JudgeIds.Contains(press.JudgeId))
+        if (last != null && last.Accepts(press.JudgeId, press.ReceivedAt, rules.Duration))
         {
-            var supplemented = last with { JudgeIds = [.. last.JudgeIds, press.JudgeId] };
-            return new PressWindow(sessionId, votes, supplemented, IsSupplemental: true);
+            JudgePress[] all = [.. last.Votes, press];
+            var points = Majority(all, last.Points);
+            return new PressWindow(sessionId, votes, last with { Votes = all, Points = points },
+                IsSupplemental: true, Correction: points - last.Points);
         }
 
         votes.Add(press);
@@ -52,10 +69,14 @@ public partial class LiveCourtStateStore
     {
         if (window.Votes.Count >= 3)
         {
-            var scored = new ScoredAction(window.Votes.Min(v => v.ReceivedAt),
-                window.Votes.Select(v => v.JudgeId).ToArray());
+            var scored = new ScoredAction(window.Votes.Min(v => v.ReceivedAt), window.Votes, window.Points);
             window = new PressWindow(window.SessionId, [], scored);
         }
         _pressWindows[$"{courtId}::{color}"] = window;
     }
+
+    // Đòn vừa ghi làm trận tự kết thúc thì chỉ còn nhận phiếu bổ sung cho chính đòn đó.
+    internal bool CanSupplement(string courtId, string color, string sessionId, Guid judgeId, DateTimeOffset at) =>
+        _pressWindows.TryGetValue($"{courtId}::{color}", out var window) && window.SessionId == sessionId
+        && window.LastScore?.Accepts(judgeId, at, Rules.Current.Duration) == true;
 }

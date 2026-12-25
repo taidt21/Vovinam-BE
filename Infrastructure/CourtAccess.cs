@@ -3,8 +3,8 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace VovinamApi.Infrastructure;
 
-// Một quy tắc phân sân dùng chung cho REST và SignalR. Admin và thư ký chưa được
-// gán sân làm việc được với mọi sân, thư ký đã gán chỉ với đúng sân của mình.
+// Một quy tắc phân sân dùng chung cho REST và SignalR. Chỉ Admin không có
+// sân và làm việc được với mọi sân. Thư ký luôn phải được gán sân, xem AccountSessions.
 internal static class CourtAccess
 {
     internal const string CourtClaim = "courtId";

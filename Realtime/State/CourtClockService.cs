@@ -119,8 +119,17 @@ public sealed class CourtClockService(IServiceScopeFactory scopes, LiveCourtStat
                         .Select(t => t.ChoPhepHiepPhu).FirstOrDefaultAsync(token);
                     var next = (JsonObject)current.DeepClone();
                     CombatClock.Expire(next, extraRound, Now);
-                    await CourtSnapshots.CommitMatchAsync(db, store, court, next);
-                    await hub.Clients.Group(MatchHub.GroupName(court)).SendAsync("MatchStateUpdated", court, next);
+                    var log = CombatClock.DescribeMedical(current, next) is string text
+                        ? new LiveCourtStateStore.LogEntry
+                        {
+                            Luc = DateTimeOffset.UtcNow,
+                            NoiDung = text,
+                            MatchTimeLabel = CombatClock.Label(current, Now),
+                        } : null;
+                    await CourtSnapshots.CommitMatchAsync(db, store, court, next, log);
+                    var group = hub.Clients.Group(MatchHub.GroupName(court));
+                    await group.SendAsync("MatchStateUpdated", court, next);
+                    if (log != null) await group.SendAsync("LogEntryAdded", court, log);
                 });
             }
             finally { gate.Leave(); }

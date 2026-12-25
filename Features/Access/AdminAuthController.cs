@@ -58,6 +58,9 @@ public class AdminAuthController : ControllerBase
         {
             var ketQua = _hasher.VerifyHashedPassword(account, account.PasswordHash, dto.Password);
             if (ketQua == PasswordVerificationResult.Success || ketQua == PasswordVerificationResult.SuccessRehashNeeded)
+            {
+                if (string.IsNullOrEmpty(account.CourtId))
+                    return this.CourtDenied("Tài khoản chưa được gán sân. Nhờ Ban tổ chức gán sân trong Thiết lập giải.");
                 return Ok(new AdminAuthResponseDto
                 {
                     Token = GenerateJwt(account.Username, "BanThuKy", account.CourtId,
@@ -65,6 +68,7 @@ public class AdminAuthController : ControllerBase
                     Role = "BanThuKy",
                     CourtId = account.CourtId,
                 });
+            }
         }
 
         return Unauthorized("Sai tên đăng nhập hoặc mật khẩu");

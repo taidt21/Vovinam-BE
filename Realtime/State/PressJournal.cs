@@ -15,8 +15,9 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
     ILogger<PressJournal> logger) : IHostedService, IDisposable
 {
     internal static readonly string Folder = Path.Combine(AppContext.BaseDirectory, "pending-presses");
+    // Press là null khi thư ký tạm dừng: chỉ có trạng thái mới, không có phiếu nào.
     internal sealed record Entry(string Court, Guid Match, string? Run, string? Snapshot,
-        LiveCourtStateStore.LogEntry Press, LiveCourtStateStore.LogEntry? Score);
+        LiveCourtStateStore.LogEntry? Press, LiveCourtStateStore.LogEntry? Score);
     private sealed record Work(string Path, Entry Data)
     {
         internal readonly TaskCompletionSource Saved = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -70,7 +71,7 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
-                    logger.LogError(ex, "Sân {Court} đang chờ khôi phục phiếu {Id}", entry.Court, entry.Press.Id);
+                    logger.LogError(ex, "Sân {Court} đang chờ khôi phục {File}", entry.Court, Path.GetFileName(path));
                     queue = new CourtQueue(entry.Court) { Delayed = true };
                     _courts.Add(entry.Court, queue);
                 }
@@ -87,7 +88,8 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
 
     // Mỗi sân có đúng một tác vụ đọc FIFO. Khóa sân của LiveCourtStateStore
     // đã đảm bảo thứ tự từ lúc nhận phiếu đến khi công bố và đưa vào hàng.
-    internal async Task PublishAsync(Entry entry, Func<Task> publish)
+    // mustPublish: vẫn công bố khi hàng đợi đầy hoặc không ghi được tệp, chỉ giữ trong bộ nhớ chờ lưu.
+    internal async Task PublishAsync(Entry entry, Func<Task> publish, bool mustPublish = false)
     {
         CourtQueue queue;
         lock (_courts)
@@ -100,13 +102,13 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
                 queue.Worker = DrainAsync(queue, _stop.Token);
             }
         }
-        if (Interlocked.Increment(ref queue.Count) > 4096)
+        if (Interlocked.Increment(ref queue.Count) > 4096 && !mustPublish)
         {
             Interlocked.Decrement(ref queue.Count);
             throw new HubException("Hàng đợi của sân đã đầy. Dừng chấm và kiểm tra ổ đĩa máy chủ.");
         }
 
-        var name = $"{Interlocked.Increment(ref _sequence):D19}-{entry.Press.Id}.press";
+        var name = $"{Interlocked.Increment(ref _sequence):D19}-{entry.Press?.Id ?? Guid.NewGuid().ToString("N")}.press";
         var item = new Work(Path.Combine(Folder, name), entry);
         var temp = item.Path + ".tmp";
         try
@@ -117,6 +119,10 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
                 file.Flush(flushToDisk: true);
             }
             File.Move(temp, item.Path);
+        }
+        catch (Exception ex) when (mustPublish)
+        {
+            logger.LogError(ex, "Sân {Court} không ghi được {File}, vẫn áp dụng và chờ lưu", entry.Court, name);
         }
         catch
         {
@@ -140,7 +146,7 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
         try { await tail.Saved.Task.WaitAsync(TimeSpan.FromSeconds(1)); }
         catch (TimeoutException)
         {
-            throw new HubException("Điểm đang chờ lưu vào cơ sở dữ liệu. Vui lòng thử lại khi đồng bộ xong.");
+            throw new HubException("Điểm hoặc lệnh tạm dừng đang chờ lưu vào cơ sở dữ liệu. Vui lòng thử lại khi đồng bộ xong.");
         }
     }
 
@@ -160,7 +166,7 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
-                    logger.LogError(ex, "Sân {Court} chưa lưu phiếu {Id}, sẽ thử lại", queue.Court, item.Data.Press.Id);
+                    logger.LogError(ex, "Sân {Court} chưa lưu {File}, sẽ thử lại", queue.Court, Path.GetFileName(item.Path));
                     await ReportDelayAsync(queue, true, token);
                     await Task.Delay(delay, token);
                     delay = Math.Min(delay * 2, 3000);
@@ -198,8 +204,8 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
     {
         await using var tx = await db.Database.BeginTransactionAsync(token);
         // Nếu đã commit nhưng chưa kịp xóa tệp thì không áp lại tỷ số cũ.
-        var id = Guid.Parse(entry.Press.Id);
-        if (await db.MatchLogEntries.AnyAsync(x => x.Id == id, token)) return;
+        // Lệnh tạm dừng không có phiếu, áp lại vẫn ra cùng trạng thái vì lệnh sau phải chờ nó lưu xong.
+        if (entry.Press != null && Guid.Parse(entry.Press.Id) is var id && await db.MatchLogEntries.AnyAsync(x => x.Id == id, token)) return;
 
         var snapshot = await db.MatchLiveSnapshots.SingleAsync(s => s.Id == entry.Match, token);
         var current = JsonNode.Parse(snapshot.StateJson);
@@ -213,10 +219,10 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
             Id = Guid.Parse(row.Id), MatchId = entry.Match, Luc = row.Luc,
             NoiDung = row.NoiDung, MatchTimeLabel = row.MatchTimeLabel, GiamDinhId = row.GiamDinhId
         });
-        Add(entry.Press);
-        if (entry.Score != null && entry.Snapshot != null)
+        if (entry.Press != null) Add(entry.Press);
+        if (entry.Score != null) Add(entry.Score);
+        if (entry.Snapshot != null)
         {
-            Add(entry.Score);
             snapshot.StateJson = entry.Snapshot;
             snapshot.CapNhatLuc = DateTimeOffset.UtcNow;
         }

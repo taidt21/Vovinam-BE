@@ -17,13 +17,13 @@ public class BanThuKyAccountCreateDto
     [Required, MinLength(3)] public string Username { get; set; } = string.Empty;
     [Required, MinLength(4)] public string Password { get; set; } = string.Empty;
     [Required] public string TenHienThi { get; set; } = string.Empty;
-    public string? CourtId { get; set; }
+    [Required(ErrorMessage = "Phải gán sân cho tài khoản Bàn thư ký.")] public string CourtId { get; set; } = string.Empty;
 }
 
 public class BanThuKyAccountUpdateDto
 {
     [Required] public string TenHienThi { get; set; } = string.Empty;
-    public string? CourtId { get; set; }
+    [Required(ErrorMessage = "Phải gán sân cho tài khoản Bàn thư ký.")] public string CourtId { get; set; } = string.Empty;
     // Để trống = giữ nguyên mật khẩu cũ, điền vào = đổi mật khẩu mới.
     public string? PasswordMoi { get; set; }
 }

@@ -34,12 +34,23 @@ internal static class CourtSnapshots
     }
 
     internal static async Task CommitMatchAsync(ApplicationDbContext db, LiveCourtStateStore store,
-        string courtId, JsonObject next)
+        string courtId, JsonObject next, LiveCourtStateStore.LogEntry? log = null)
     {
         MatchHub.SetPressSession(next, store.GetMatchState(courtId));
         next["capNhatLuc"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (log != null)
+            db.MatchLogEntries.Add(new MatchLogEntryRecord
+            {
+                Id = Guid.Parse(log.Id),
+                MatchId = Guid.Parse((string)next["matchId"]!),
+                Luc = log.Luc,
+                NoiDung = log.NoiDung,
+                MatchTimeLabel = log.MatchTimeLabel,
+                GiamDinhId = log.GiamDinhId,
+            });
         await SaveMatchAsync(db, next);
         store.SetMatchState(courtId, next);
+        if (log != null) store.AppendLog(courtId, log);
     }
 
     // Đưa trận hoặc lượt đang dở từ DB vào RAM. Đồng hồ đang chạy được chuyển sang tạm dừng

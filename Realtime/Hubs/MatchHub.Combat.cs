@@ -53,6 +53,9 @@ public partial class MatchHub
                     match.AthleteRed == null || match.AthleteBlue == null ||
                     match.AthleteRedId != redId || match.AthleteBlueId != blueId)
                     throw new HubException("Trận hoặc VĐV đã thay đổi. Hãy kiểm tra lịch.");
+                if (await AthleteAvailability.FindConflictAsync(_db, courtId,
+                    [match.AthleteRed.Id, match.AthleteBlue.Id]) is string conflict)
+                    throw new HubException(conflict);
                 match.CourtId = courtId;
                 match.TrangThai = "dang_thi";
                 next = InitialMatch(match,
@@ -180,7 +183,9 @@ public partial class MatchHub
         // Xét cả khi tiếp tục, trừ điểm hoặc khôi phục bản lưu cũ. Không tự kết
         // thúc lại khi thư ký chọn "Bấm nhầm, chọn lại" và đang sửa ở trạng thái tạm dừng.
         if ((string?)next["trangThai"] == "dang_thi")
-            ApplyScoreWin(next);
+            ApplyScoreWin(next, freezeAt: previous == null ? null : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        // Lệnh của thư ký hoặc đồng hồ đóng luôn đòn vừa kết thúc trận, không nhận thêm phiếu.
+        next.Remove(OpenScore);
         if (next["trangThai"]?.GetValue<string>() != "dang_thi")
         {
             next.Remove("pressSessionId");
@@ -205,13 +210,14 @@ public partial class MatchHub
     {
         var receivedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         if (CourtSettingsRules.Error(changes) is string error) throw new HubException(error);
+        if (scoreAction == null && changes.Count == 1 && (string?)changes["trangThai"] == "tam_dung"
+            && (string?)expected["trangThai"] == "dang_thi")
+            return PauseMatch(courtId, matchId, runId, expected, receivedAt);
         return _store.WithCourtLockAsync(courtId, async () =>
         {
             var next = CopyCurrentMatch(courtId, matchId, runId);
             var current = (JsonObject)_store.GetMatchState(courtId)!;
-            foreach (var field in expected)
-                if (!JsonNode.DeepEquals(next[field.Key], field.Value))
-                    throw new HubException("Trạng thái sân vừa thay đổi.");
+            EnsureExpected(next, expected);
             if ((string?)next["trangThai"] == "da_ket_thuc" && scoreAction != "restart")
             {
                 // Chỉ mở lại qua thao tác chọn lại của thư ký, luôn về tạm dừng.
@@ -222,7 +228,7 @@ public partial class MatchHub
             }
             foreach (var field in changes)
             {
-                if (field.Key is "matchId" or "courtId" or "matchRunId" or "logFromUtc" or "pressSessionId" or "diemChinhThucDo" or "diemChinhThucXanh")
+                if (field.Key is "matchId" or "courtId" or "matchRunId" or "logFromUtc" or "pressSessionId" or OpenScore or "diemChinhThucDo" or "diemChinhThucXanh")
                     throw new HubException("Không thể gán trực tiếp tỷ số hoặc mã trận.");
                 next[field.Key] = field.Value?.DeepClone();
             }
@@ -233,21 +239,47 @@ public partial class MatchHub
                     next["diemChinhThucDo"] = 0;
                     next["diemChinhThucXanh"] = 0;
                     break;
-                case "penaltyDo":
-                case "penaltyXanh":
-                    var key = scoreAction == "penaltyDo" ? "diemChinhThucDo" : "diemChinhThucXanh";
-                    next[key] = (next[key]?.GetValue<int>() ?? 0) - 2;
-                    break;
                 case null: break;
                 default: throw new HubException("Thao tác điểm không hợp lệ.");
             }
             // Bỏ qua mọi mốc giờ máy thư ký gửi lên.
             CombatClock.Apply(next, current, changes.ContainsKey("hetHiepLuc"), receivedAt,
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            await PersistMatchUpdate(courtId, next);
-            await Clients.Group(GroupName(courtId)).SendAsync("MatchStateUpdated", courtId, next);
+            await CommitWithLog(courtId, next, CombatClock.DescribeMedical(current, next),
+                CombatClock.Label(current, receivedAt));
         });
     }
+
+    private static void EnsureExpected(JsonObject state, JsonObject expected)
+    {
+        foreach (var field in expected)
+            if (!JsonNode.DeepEquals(state[field.Key], field.Value))
+                throw new HubException("Trạng thái sân vừa thay đổi.");
+    }
+
+    // Tạm dừng có hiệu lực ngay, không chờ cơ sở dữ liệu. Bản lưu xếp sau các phiếu đã nhận
+    // trong PressJournal, nên lệnh kế tiếp của thư ký chỉ chạy khi cả hai đã lưu xong.
+    private Task PauseMatch(string courtId, string matchId, string? runId, JsonObject expected, long receivedAt) =>
+        _store.WithLiveCourtLockAsync(courtId, async () =>
+        {
+            var next = CopyCurrentMatch(courtId, matchId, runId);
+            var current = (JsonObject)_store.GetMatchState(courtId)!;
+            EnsureExpected(next, expected);
+            // Hết giờ thì để CourtClockService kết thúc hiệp, không chuyển thành tạm dừng ở 0 giây.
+            if (CombatClock.Expired(current, receivedAt))
+                throw new HubException("Hiệp đã hết giờ, máy chủ đang kết thúc hiệp.");
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            next["trangThai"] = "tam_dung";
+            CombatClock.Apply(next, current, false, receivedAt, now);
+            SetPressSession(next, current);
+            next["capNhatLuc"] = now;
+            var entry = new PressJournal.Entry(courtId, Guid.Parse(matchId), runId, next.ToJsonString(), null, null);
+            await _store.Presses.PublishAsync(entry, async () =>
+            {
+                _store.SetMatchState(courtId, next);
+                await Clients.Group(GroupName(courtId)).SendAsync("MatchStateUpdated", courtId, next);
+            }, mustPublish: true);
+        });
 
     // xoaLuuTru: mặc định true (giữ nguyên hành vi cũ — "Bỏ, cho sân
     // nghỉ" hoặc "Đấu lại từ đầu" thì xoá hẳn, không có gì đáng xem lại

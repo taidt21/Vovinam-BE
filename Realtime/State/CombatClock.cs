@@ -24,6 +24,35 @@ internal static class CombatClock
             : left;
     }
 
+    // Nhãn "Hiệp 1 - 00:30" của dòng nhật ký, cùng cách làm tròn với đồng hồ trên màn hình.
+    internal static string? Label(JsonNode state, long now)
+    {
+        var left = (int)Math.Ceiling(Remaining(state, now));
+        return Number(state["hiepHienTai"]) is > 0 and var round ? $"Hiệp {round} - {left / 60:00}:{left % 60:00}" : null;
+    }
+
+    // Dòng nhật ký khi gọi, hủy hoặc kết thúc y tế. Null nếu thao tác không liên quan đến y tế.
+    internal static string? DescribeMedical(JsonNode before, JsonNode after)
+    {
+        var was = (string?)before["trangThai"];
+        var now = (string?)after["trangThai"];
+        if (was == now || (was != "y_te" && now != "y_te")) return null;
+        static string Name(string? side) => side == "do" ? "Đỏ" : "Xanh";
+        if (now == "y_te") return $"Gọi y tế cho {Name((string?)after["dangGoiYTe"])}";
+        var side = (string?)before["dangGoiYTe"];
+        var suffix = side == "do" ? "Do" : "Xanh";
+        var count = $"lần {Number(after["soLanYTeHiep" + suffix])}/3 trong hiệp, {Number(after["soLanYTe" + suffix])}/5 cả trận";
+        if (now == "da_ket_thuc")
+            return (string?)after["lyDoKetThuc"] switch
+            {
+                "khong_tro_lai_sau_y_te" => $"Hết 60 giây y tế, {Name(side)} không trở lại, bị xử thua",
+                "qua_so_lan_goi_y_te" => $"{Name(side)} bị xử thua vì quá số lần gọi y tế ({count})",
+                _ => $"{Name(side)} xin thua khi y tế can thiệp",
+            };
+        return Number(after["soLanYTe" + suffix]) > Number(before["soLanYTe" + suffix])
+            ? $"{Name(side)} trở lại sau y tế ({count})" : $"Hủy gọi y tế cho {Name(side)}";
+    }
+
     internal static bool Expired(JsonNode state, long now) => (string?)state["trangThai"] switch
     {
         "dang_thi" => Remaining(state, now) <= 0,

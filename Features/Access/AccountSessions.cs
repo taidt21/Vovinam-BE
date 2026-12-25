@@ -9,7 +9,7 @@ using VovinamApi.Models;
 
 namespace VovinamApi.Services;
 
-// Token chỉ còn hiệu lực khi tài khoản còn tồn tại và chưa đổi mật khẩu hoặc sân.
+// Token chỉ còn hiệu lực khi tài khoản còn tồn tại, đã gán sân và chưa đổi mật khẩu hoặc sân.
 // Kết nối SignalR chỉ xác thực lúc mở nên phải ngắt riêng khi thu hồi.
 public sealed class AccountSessions(IConfiguration config)
 {
@@ -30,7 +30,7 @@ public sealed class AccountSessions(IConfiguration config)
         if (user!.IsInRole("Admin")) return stamp == AdminStamp();
         if (!Guid.TryParse(user.FindFirst(AccountClaim)?.Value, out var id)) return false;
         var account = await db.BanThuKyAccounts.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id);
-        return account is not null && Stamp(account) == stamp;
+        return account is not null && !string.IsNullOrEmpty(account.CourtId) && Stamp(account) == stamp;
     }
 
     // Ghi nhận trước rồi mới kiểm tra, để không lọt kết nối mở đúng lúc tài khoản bị xóa.

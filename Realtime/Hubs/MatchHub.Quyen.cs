@@ -77,6 +77,13 @@ public partial class MatchHub
                     throw new HubException("Trạng thái lượt thi đã thay đổi.");
             }
 
+            if (opening || after == "dang_thi")
+            {
+                var performers = await AthleteAvailability.PerformersAsync(_db, eventId, athlete, team);
+                if (await AthleteAvailability.FindConflictAsync(_db, courtId, performers) is string conflict)
+                    throw new HubException(conflict);
+            }
+
             QuyenClock.Apply(node, live, receivedAt);
             node["orderId"] = order.Id.ToString();
             node["capNhatLuc"] = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
