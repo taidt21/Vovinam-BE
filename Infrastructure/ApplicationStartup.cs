@@ -13,7 +13,7 @@ internal static class ApplicationStartup
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var storage = scope.ServiceProvider.GetRequiredService<TournamentDatabase>();
         if (storage.Firebird)
-            TournamentDatabase.Validate(db);
+            TournamentDatabase.Upgrade(db, app.Logger);
         else
         {
             db.Database.Migrate();

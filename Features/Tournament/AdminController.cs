@@ -31,6 +31,7 @@ public class AdminController : ControllerBase
     // Bọc transaction: nếu 1 bảng lỗi giữa chừng thì rollback hết, không
     // để dữ liệu bị xóa dở dang. Xóa bảng chi tiết trước bảng cha theo khóa ngoại.
     [HttpDelete("reset-all")]
+    [RunsAlone]
     public async Task<IActionResult> ResetAll(
         [FromServices] IHubContext<MatchHub> hub,
         [FromServices] TournamentResetGate gate,

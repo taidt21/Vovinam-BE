@@ -11,19 +11,19 @@
 
 
 	<ItemGroup>
-		<PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.*" />
-		<PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.*">
+		<PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.34" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.34">
 			<PrivateAssets>all</PrivateAssets>
 			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 		</PackageReference>
-		<PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="8.*">
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="8.0.34">
 			<PrivateAssets>all</PrivateAssets>
 			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 		</PackageReference>
-		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.*" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.34" />
 		<PackageReference Include="FirebirdSql.EntityFrameworkCore.Firebird" Version="11.0.0" />
 		<PackageReference Include="FirebirdSql.Data.FirebirdClient" Version="10.3.4" />
-		<PackageReference Include="Swashbuckle.AspNetCore" Version="6.*" />
+		<PackageReference Include="Swashbuckle.AspNetCore" Version="6.9.0" />
 		<PackageReference Include="ClosedXML" Version="0.104.2" />
 	</ItemGroup>
 

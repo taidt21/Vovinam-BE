@@ -11,7 +11,7 @@ dotnet build vovinam-backend.csproj -c Release
 dotnet run --project vovinam-backend.csproj --launch-profile http -- --LaunchBrowser=false
 ```
 
-Mở [Swagger](http://localhost:2004/swagger) trong chế độ Development. Bỏ đối số `--LaunchBrowser=false` để ứng dụng tự mở trình duyệt. Cấu hình LAN trong `appsettings.json` mặc định dùng cổng 2004. Xem [hướng dẫn chung](../README.md) nếu cần chạy giao diện hoặc xuất Windows.
+Mở [Swagger](http://localhost:2004/swagger) trong chế độ Development. Bỏ đối số `--LaunchBrowser=false` để ứng dụng tự mở trình duyệt. Cấu hình LAN trong `appsettings.json` mặc định dùng cổng 2004. Để sửa giao diện, chạy thêm `npm run dev` trong `vovinam-frontend` (xem README ở đó). Để tạo bản Windows, chạy `build-publish.bat`, kết quả nằm trong `bin/publish`.
 
 ## Chuyển từ V8 sang Firebird Embedded 5.0.4 trên Windows x64
 
@@ -56,14 +56,14 @@ Mỗi thư mục trong `Features` tập hợp controller, kiểu dữ liệu tra
 
 ## Dữ liệu và triển khai
 
-- SQLite dùng migration EF khi khởi động. Firebird có phiên bản riêng trong bảng `VOVINAM_SCHEMA`, cần cập nhật DDL và bộ chuyển tương ứng khi sửa mô hình. Khi đổi cấu trúc lưu trữ, tạo migration mới và kiểm tra nâng cấp trên bản sao. Giữ lịch sử migration cũ.
+- SQLite dùng migration EF khi khởi động. Firebird có phiên bản riêng trong bảng `VOVINAM_SCHEMA`. Khi đổi cấu trúc lưu trữ, làm ba việc: tạo migration mới cho SQLite, thêm một bước vào cuối `TournamentDatabase.Upgrades` cho Firebird, và nếu có bảng mới thì thêm vào `TournamentImport` cùng `TournamentArchive`. Khi khởi động, máy chủ chép dữ liệu Firebird vào `backups` rồi chạy các bước còn thiếu. Nếu quên thêm bước, máy chủ báo tên cột thiếu và không mở. Luôn thử nâng cấp trên bản sao. Giữ lịch sử migration cũ.
 - `vovinam.fdb` hoặc `vovinam.db` và thư mục `logs` nằm cạnh chương trình đang chạy. Bản Debug thông thường đặt chúng trong `bin/Debug/net8.0`. Ảnh do người dùng tải lên nằm trong `wwwroot/uploads` của ứng dụng đang chạy.
 - Khóa JWT và tài khoản quản trị nằm trong `appsettings.Local.json` cạnh `appsettings.json`. Tệp này không vào git và không đi kèm bản phát hành. Lần chạy đầu, máy chủ tự sinh khóa JWT, và sinh mật khẩu quản trị nếu chưa cấu hình ở nơi nào. Để đổi mật khẩu, sửa `AdminAuth` trong tệp này rồi khởi động lại. Các biến môi trường `AdminAuth__Username`, `AdminAuth__Password` và `Jwt__Key` vẫn được ưu tiên hơn. Không ghi mật khẩu vào `appsettings.json`.
 - Token của thư ký mất hiệu lực ngay khi tài khoản bị xóa, đổi mật khẩu hoặc đổi sân. Token quản trị mất hiệu lực khi đổi `AdminAuth`.
 - Giám định chỉ cần chọn tên. Máy đầu tiên chọn được cấp mã riêng để gửi phiếu, máy khác không dùng được tên đó cho đến khi Bàn thư ký bấm Reset lựa chọn. Mã băm lưu trong `judge-devices.json` cạnh cơ sở dữ liệu. Nếu mất tệp này, giám định chọn lại tên.
 - Một số API đọc vẫn mở cho trang trọng tài và màn hình công khai. Chỉ vận hành trên mạng dành cho giải.
 - Script `scripts/publish.cjs` cần hai dự án cùng cấp và đã chạy `npm ci` ở frontend. Bản dựng tạm nằm trong `bin/.vovinam-publish-work`. Khi cài vào `bin/publish`, script giữ DB, log và ảnh đã tải lên. Lần đầu script chép cấu hình từ dự án. Khi phát hành lại, các tệp appsettings đã có trong bin/publish được giữ nguyên. Nếu bạn chủ động sửa cấu hình dự án, hãy đối chiếu và cập nhật các giá trị tương ứng ở máy chủ.
-- Nếu có thông báo phục hồi thất bại, giữ thư mục tạm và đối chiếu `previous` với `bin/publish` trước khi build lại. Xem [quy trình nâng cấp](../docs/HUONG-DAN.txt).
+- Nếu có thông báo phục hồi thất bại, giữ thư mục tạm và đối chiếu `previous` với `bin/publish` trước khi build lại. Khi đã chắc `bin/publish` chạy đúng, xóa `bin/.vovinam-publish-work` thì mới build lại được.
 
 
 ## Vận hành sân
@@ -76,4 +76,5 @@ Mỗi thư mục trong `Features` tập hợp controller, kiểu dữ liệu tra
 - Số hiệp từ 1 đến 5, thời gian hiệp và nghỉ từ 10 đến 600 giây. Quy tắc nằm ở `CourtSettingsRules`.
 - Chống trùng khóa điểm, phiếu, kết quả và dấu hoàn thành của lượt quyền bằng chỉ mục duy nhất. `ScoreIndexes` tạo khi khởi động cho cả SQLite và Firebird. Nếu dữ liệu cũ đã có dòng trùng, máy chủ ghi cảnh báo vào `logs` và vẫn chạy.
 - Khóa điểm quyền chỉ tính 5 giám định đang ngồi vị trí 1-5 của sân. Phiếu của người đã được thay bị bỏ khi khóa.
-- Nhật ký vận hành chuyển tệp theo ngày khi ghi. Lệnh `--backup` chạy riêng trên máy chủ Windows đã dừng, xem [cách dùng](../docs/HUONG-DAN.txt).
+- Nhật ký vận hành chuyển tệp theo ngày khi ghi. Lệnh `--backup` chạy riêng trên máy chủ Windows đã dừng: mở PowerShell tại thư mục chứa EXE và chạy `.\vovinam-backend.exe --backup`. Kết quả nằm trong thư mục `backups`.
+- Trang Thiết lập giải có nút tải toàn bộ dữ liệu giải kèm ảnh thành một tệp JSON, dùng được khi máy chủ đang chạy. Tệp chỉ nhập lại được vào phần mềm đang trống. Tài khoản thư ký và cấu hình đăng nhập không nằm trong tệp. Xử lý nằm ở `TournamentArchive`.

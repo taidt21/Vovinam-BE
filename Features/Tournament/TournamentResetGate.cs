@@ -1,11 +1,13 @@
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.SignalR;
-using VovinamApi.Controllers;
 using VovinamApi.Hubs;
 
 namespace VovinamApi.Services;
+
+// Thao tác tự chặn mọi yêu cầu khác bằng BeginReset, nên không được tính là một yêu cầu đang chạy.
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class RunsAloneAttribute : Attribute;
 
 // Các request và lệnh sân vẫn chạy song song khi giải đang hoạt động.
 // Trong lúc reset, đợi thao tác đã nhận và từ chối thao tác mới.
@@ -17,7 +19,7 @@ public sealed class TournamentResetGate : IAsyncActionFilter, IHubFilter
     private TaskCompletionSource? _drained;
     private TaskCompletionSource? _finished;
     private int _active;
-    private const string ResetMessage = "Giải đang được đặt lại. Vui lòng thử lại sau.";
+    private const string ResetMessage = "Giải đang được đặt lại hoặc nhập dữ liệu. Vui lòng thử lại sau.";
 
     public Task? BeginReset()
     {
@@ -76,8 +78,7 @@ public sealed class TournamentResetGate : IAsyncActionFilter, IHubFilter
 
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        if (context.Controller is AdminController &&
-            context.ActionDescriptor is ControllerActionDescriptor { ActionName: nameof(AdminController.ResetAll) })
+        if (context.ActionDescriptor.EndpointMetadata.OfType<RunsAloneAttribute>().Any())
         {
             await next();
             return;
