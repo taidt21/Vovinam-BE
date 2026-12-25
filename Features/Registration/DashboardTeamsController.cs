@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
 using VovinamApi.Models;
+using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
 
@@ -44,7 +45,7 @@ public class DashboardTeamsController : ControllerBase
     public async Task<ActionResult<TeamDto>> Create(TeamUpsertDto dto)
     {
         var ten = dto.Ten.Trim();
-        if (await _db.Teams.AnyAsync(t => t.Ten.ToLower() == ten.ToLower()))
+        if (await NameTakenAsync(ten, null))
             return Conflict($"Đã có đoàn tên \"{dto.Ten}\" rồi.");
 
         var team = new Team { Id = Guid.NewGuid(), Ten = ten };
@@ -61,7 +62,7 @@ public class DashboardTeamsController : ControllerBase
         if (team is null) return NotFound();
 
         var ten = dto.Ten.Trim();
-        if (await _db.Teams.AnyAsync(t => t.Id != id && t.Ten.ToLower() == ten.ToLower()))
+        if (await NameTakenAsync(ten, id))
             return Conflict($"Đã có đoàn tên \"{dto.Ten}\" rồi.");
 
         team.Ten = ten;
@@ -69,6 +70,15 @@ public class DashboardTeamsController : ControllerBase
         await _hub.Clients.All.SendAsync("TeamsChanged");
         return NoContent();
     }
+
+    // So trong C# theo đúng quy tắc của nhập Excel. lower() của SQLite bỏ qua chữ hoa có dấu.
+    private async Task<bool> NameTakenAsync(string name, Guid? except)
+    {
+        var key = RegistrationWorkbook.Identity(name);
+        var names = await _db.Teams.Where(t => t.Id != except).Select(t => t.Ten).ToListAsync();
+        return names.Any(other => RegistrationWorkbook.Identity(other) == key);
+    }
+
     [Authorize(Roles = "Admin")]
     [HttpDelete("{id}")]
     public async Task<IActionResult> Delete(Guid id)

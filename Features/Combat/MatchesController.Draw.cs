@@ -23,9 +23,10 @@ public partial class MatchesController
         if (error != null) return BadRequest(error);
 
         await using var tx = await _db.BeginCompetitionChangeAsync();
+        if (!await _db.Events.AnyAsync(e => e.Id == eventId && e.Loai == LoaiNoiDung.DoiKhang))
+            return BadRequest("Không tìm thấy nội dung đối kháng.");
+        if ((await _db.StartedEventsAsync()).Contains(eventId)) return Conflict(EventProgress.StartedMessage);
         var old = await _db.Matches.Where(m => m.EventId == eventId).ToListAsync();
-        if (old.Any(m => m.TrangThai == "dang_thi"))
-            return Conflict("Hãy đóng trận đang mở trên sân trước khi bốc thăm lại.");
         _db.Matches.RemoveRange(old);
 
         var created = matches.Select(m => new Match
@@ -37,10 +38,7 @@ public partial class MatchesController
             NextMatchId = m.NextMatchId,
             NextMatchSlot = m.NextMatchSlot,
             Vong = m.Vong,
-            TrangThai = m.TrangThai,
-            LyDoKetThuc = m.LyDoKetThuc,
-            NguoiThangId = m.NguoiThangId,
-            CourtId = m.CourtId,
+            TrangThai = "cho_thi", // Sơ đồ mới luôn chưa thi, không nhận kết quả gửi kèm.
         }).ToList();
         _db.Matches.AddRange(created);
 

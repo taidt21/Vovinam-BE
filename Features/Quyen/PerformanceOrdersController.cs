@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
 using VovinamApi.Models;
+using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
 
@@ -31,7 +32,7 @@ public class PerformanceOrdersController : ControllerBase
     [Authorize(Roles = "Admin")]
     [HttpPut("by-event/{eventId}")]
     public async Task<ActionResult<List<PerformanceOrderDto>>> ReplaceForEvent(Guid eventId, List<PerformanceOrderUpsertDto> orders,
-        [FromServices] Services.LiveCourtStateStore store, [FromQuery] bool confirmReset = false)
+        [FromServices] LiveCourtStateStore store, [FromQuery] bool confirmReset = false)
     {
         await using var tx = await _db.BeginCompetitionChangeAsync();
         var ev = await _db.Events.FindAsync(eventId);
@@ -42,23 +43,11 @@ public class PerformanceOrdersController : ControllerBase
             || orders.DistinctBy(o => o.ThuTu).Count() != orders.Count)
             return BadRequest("Thứ tự hoặc đối tượng thi không hợp lệ.");
 
-        var live = await _db.QuyenLiveSnapshots.AsNoTracking().ToListAsync();
-        if (live.Any(x => Guid.TryParse(System.Text.Json.Nodes.JsonNode.Parse(x.StateJson)?["eventId"]?.ToString(),
-                out var id) && id == eventId))
-            return Conflict("Nội dung đang mở trên sân. Hãy đóng lượt thi trước khi bốc thăm lại.");
+        if ((await _db.StartedEventsAsync()).Contains(eventId)) return Conflict(EventProgress.StartedMessage);
 
         var old = await _db.PerformanceOrders.Where(o => o.EventId == eventId).ToListAsync();
-        if (!confirmReset && (old.Count != 0
-            || await _db.QuyenJudgeScores.AnyAsync(x => x.EventId == eventId)
-            || await _db.QuyenScoreLocks.AnyAsync(x => x.EventId == eventId)
-            || await _db.QuyenLuotHoanThanhs.AnyAsync(x => x.EventId == eventId)
-            || await _db.QuyenResults.AnyAsync(x => x.EventId == eventId)))
-            return Conflict("Đã có dữ liệu thi. Hãy tải lại và xác nhận xóa trước khi bốc thăm lại.");
-
-        await _db.QuyenJudgeScores.Where(x => x.EventId == eventId).ExecuteDeleteAsync();
-        await _db.QuyenScoreLocks.Where(x => x.EventId == eventId).ExecuteDeleteAsync();
-        await _db.QuyenLuotHoanThanhs.Where(x => x.EventId == eventId).ExecuteDeleteAsync();
-        await _db.QuyenResults.Where(x => x.EventId == eventId).ExecuteDeleteAsync();
+        if (!confirmReset && old.Count != 0)
+            return Conflict("Nội dung đã bốc thăm. Hãy tải lại và xác nhận trước khi bốc thăm lại.");
         _db.PerformanceOrders.RemoveRange(old);
 
         var created = orders.Select(o => new PerformanceOrder
@@ -76,11 +65,6 @@ public class PerformanceOrdersController : ControllerBase
         foreach (var (courtId, revision) in store.ClearSummariesForEvent(eventId))
             await _hub.Clients.Group(MatchHub.GroupName(courtId)).SendAsync("EventSummaryCleared", courtId, revision);
         await _hub.Clients.All.SendAsync("PerformanceOrdersChanged");
-        if (confirmReset)
-        {
-            await _hub.Clients.All.SendAsync("QuyenScoresChanged", new { eventId, kind = "reset" });
-            await _hub.Clients.All.SendAsync("QuyenTurnsChanged");
-        }
         return Ok(created.Select(ToDto));
     }
 

@@ -37,6 +37,7 @@ public class DashboardAthletesController : ControllerBase
     {
         if (!await _db.Teams.AnyAsync(t => t.Id == dto.TeamId))
             return BadRequest("Đoàn không tồn tại");
+        if (await _db.DrawnErrorAsync(dto.EventIds, "Không thể đăng ký thêm VĐV") is string drawn) return Conflict(drawn);
 
         // URL WordPress chỉ là nguồn ban đầu. Backend cố tải ảnh về local;
         // nếu URL lỗi thì vẫn tạo VĐV bình thường với ảnh = null.
@@ -92,6 +93,10 @@ public class DashboardAthletesController : ControllerBase
 
         if (!await _db.Teams.AnyAsync(t => t.Id == dto.TeamId))
             return BadRequest("Đoàn không tồn tại");
+        // Cùng quy tắc với nhập Excel: không đổi thành phần sau bốc thăm. Sửa thông tin khác vẫn được.
+        var changedEvents = athlete.Registrations.Select(r => r.EventId).ToHashSet();
+        changedEvents.SymmetricExceptWith(dto.EventIds);
+        if (await _db.DrawnErrorAsync(changedEvents, "Không thể đổi nội dung đăng ký") is string drawn) return Conflict(drawn);
 
         var oldImage = athlete.AnhDaiDien;
         var requestedImage = NormalizeAnhDaiDien(dto.AnhDaiDien);
@@ -173,6 +178,7 @@ public class DashboardAthletesController : ControllerBase
     [HttpDelete("{id}")]
     public async Task<IActionResult> Delete(Guid id)
     {
+        await using var tx = await _db.BeginCompetitionChangeAsync();
         var athlete = await _db.Athletes.FindAsync(id);
         if (athlete is null) return NotFound();
 
@@ -182,9 +188,18 @@ public class DashboardAthletesController : ControllerBase
         if (coDiem)
             return Conflict($"Không thể xóa \"{athlete.HoTen}\" — đã có điểm/kết quả quyền liên quan tới VĐV này.");
 
+        // Gồm cả VĐV đồng đội, chỉ có tên trong đăng ký chứ không đứng riêng trong thứ tự thi.
+        var joined = await _db.Registrations.Where(r => r.AthleteId == id).Select(r => r.EventId)
+            .Union(_db.Matches.Where(m => m.AthleteRedId == id || m.AthleteBlueId == id).Select(m => m.EventId))
+            .Union(_db.PerformanceOrders.Where(o => o.AthleteId == id).Select(o => o.EventId)).ToListAsync();
+        if (await _db.DrawnErrorAsync(joined, $"Không thể xóa \"{athlete.HoTen}\"") is string drawn) return Conflict(drawn);
+
         var imageToDelete = athlete.AnhDaiDien;
+        // Thứ tự thi mồ côi của nội dung đã bị xóa ở phiên bản cũ.
+        await _db.PerformanceOrders.Where(o => o.AthleteId == id).ExecuteDeleteAsync();
         _db.Athletes.Remove(athlete);
         await _db.SaveChangesAsync();
+        await tx.CommitAsync();
         _athleteImages.DeleteLocalFile(imageToDelete);
         await _hub.Clients.All.SendAsync("AthletesChanged");
         return NoContent();

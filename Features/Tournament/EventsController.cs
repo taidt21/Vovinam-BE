@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
 using VovinamApi.Models;
+using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
 
@@ -27,19 +28,27 @@ public class EventsController : ControllerBase
     public async Task<ActionResult<List<EventDto>>> GetAll()
     {
         var events = await _db.Events.ToListAsync();
-        return Ok(events.Select(ToDto));
+        var drawn = await _db.DrawnEventsAsync();
+        var started = await _db.StartedEventsAsync();
+        return Ok(events.Select(e =>
+        {
+            var dto = ToDto(e);
+            dto.DaBocTham = drawn.Contains(e.Id);
+            dto.DaThi = started.Contains(e.Id);
+            return dto;
+        }));
     }
     [Authorize(Roles = "Admin")]
     [HttpPost]
     public async Task<ActionResult<EventDto>> Create(EventUpsertDto dto)
     {
-        var daTonTai = await _db.Events.AnyAsync(e => e.Ten.ToLower() == dto.Ten.Trim().ToLower() && e.NhomTuoi == dto.NhomTuoi);
-        if (daTonTai)
+        if (InvalidField(dto) is string error) return BadRequest(error);
+        if (await NameTakenAsync(dto, null))
             return Conflict($"Đã có nội dung tên \"{dto.Ten}\" ở Nhóm tuổi {dto.NhomTuoi} rồi.");
         var ev = new CompetitionEvent
         {
             Id = Guid.NewGuid(),
-            Ten = dto.Ten,
+            Ten = dto.Ten.Trim(),
             Loai = ParseLoai(dto.Loai),
             GioiTinh = ParseGioiTinh(dto.GioiTinh),
             HinhThucThi = ParseHinhThucThi(dto.HinhThucThi),
@@ -56,14 +65,17 @@ public class EventsController : ControllerBase
     [HttpPut("{id}")]
     public async Task<IActionResult> Update(Guid id, EventUpsertDto dto)
     {
+        if (InvalidField(dto) is string error) return BadRequest(error);
+        // Cùng khóa ghi với bốc thăm, để không sửa được nội dung ngay lúc đang bốc thăm.
+        await using var tx = await _db.BeginCompetitionChangeAsync();
         var ev = await _db.Events.FindAsync(id);
         if (ev is null) return NotFound();
+        if (await _db.DrawnErrorAsync([id], "Không thể sửa nội dung") is string drawn) return Conflict(drawn);
 
-        var daTonTai = await _db.Events.AnyAsync(e => e.Id != id && e.Ten.ToLower() == dto.Ten.Trim().ToLower() && e.NhomTuoi == dto.NhomTuoi);
-        if (daTonTai)
+        if (await NameTakenAsync(dto, id))
             return Conflict($"Đã có nội dung tên \"{dto.Ten}\" ở Nhóm tuổi {dto.NhomTuoi} rồi.");
 
-        ev.Ten = dto.Ten;
+        ev.Ten = dto.Ten.Trim();
         ev.Loai = ParseLoai(dto.Loai);
         ev.GioiTinh = ParseGioiTinh(dto.GioiTinh);
         ev.HinhThucThi = ParseHinhThucThi(dto.HinhThucThi);
@@ -71,6 +83,7 @@ public class EventsController : ControllerBase
         ev.HangCan = dto.HangCan;
         ev.ThoiGianBaiGiay = dto.ThoiGianBaiGiay;
         await _db.SaveChangesAsync();
+        await tx.CommitAsync();
         await _hub.Clients.All.SendAsync("EventsChanged");
         return NoContent();
     }
@@ -93,12 +106,30 @@ public class EventsController : ControllerBase
             || _db.MatchLogEntries.Any(x => x.MatchId == m.Id)));
         if (used > 0)
             return Conflict($"Nội dung có {used} trận đang thi hoặc đã có lịch sử. Không thể xóa.");
+        // Thứ tự thi không có khóa ngoại tới nội dung, phải tự dọn để không còn dòng mồ côi.
+        await _db.PerformanceOrders.Where(o => o.EventId == id).ExecuteDeleteAsync();
         _db.Events.Remove(ev);
         await _db.SaveChangesAsync();
         await tx.CommitAsync();
         await _hub.Clients.All.SendAsync("EventsChanged");
         await _hub.Clients.All.SendAsync("AthletesChanged");
         return NoContent();
+    }
+
+    // So trong C# theo đúng quy tắc của nhập Excel. lower() của SQLite bỏ qua chữ hoa có dấu.
+    private async Task<bool> NameTakenAsync(EventUpsertDto dto, Guid? except)
+    {
+        var key = RegistrationWorkbook.Identity(dto.Ten);
+        var names = await _db.Events.Where(e => e.Id != except && e.NhomTuoi == dto.NhomTuoi)
+            .Select(e => e.Ten).ToListAsync();
+        return names.Any(other => RegistrationWorkbook.Identity(other) == key);
+    }
+
+    private static string? InvalidField(EventUpsertDto dto)
+    {
+        if (dto.Loai is not ("quyen" or "doi_khang")) return "Loại nội dung không hợp lệ.";
+        if (dto.GioiTinh is not ("nam" or "nu" or "hon_hop")) return "Giới tính của nội dung không hợp lệ.";
+        return dto.HinhThucThi is "ca_nhan" or "doi" ? null : "Hình thức thi không hợp lệ.";
     }
 
     private static EventDto ToDto(CompetitionEvent e) => new()

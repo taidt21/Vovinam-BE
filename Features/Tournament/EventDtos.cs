@@ -12,6 +12,8 @@ public class EventDto
     public int NhomTuoi { get; set; }
     public int? HangCan { get; set; }
     public int? ThoiGianBaiGiay { get; set; }
+    public bool DaBocTham { get; set; }
+    public bool DaThi { get; set; } // đang hoặc đã thi, không bốc thăm lại được
 }
 
 public class EventUpsertDto
