@@ -19,6 +19,7 @@ internal static class ApplicationStartup
             db.Database.Migrate();
             db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
         }
+        ScoreIndexes.Ensure(db, app.Logger);
         app.Logger.LogInformation("Dữ liệu giải {Provider}", storage.Firebird ? "Firebird Embedded 5.0" : "SQLite");
         scope.ServiceProvider.GetRequiredService<LiveCourtStateStore>().Rules.Initialize(db);
     }

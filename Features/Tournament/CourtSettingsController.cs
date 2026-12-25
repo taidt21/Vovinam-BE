@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using VovinamApi.Data;
 using VovinamApi.Infrastructure;
 using VovinamApi.Models;
+using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
 
@@ -35,7 +36,7 @@ public class CourtSettingsController : ControllerBase
     [HttpGet("{courtId}")]
     public async Task<ActionResult<CourtSettings>> Get(string courtId)
     {
-        var settings = await _db.CourtSettings.FindAsync(courtId);
+        var settings = CourtSettingsRules.ValidOrNull(await _db.CourtSettings.FindAsync(courtId));
         return Ok(
             settings
                 ?? new CourtSettings
@@ -53,6 +54,7 @@ public class CourtSettingsController : ControllerBase
     public async Task<IActionResult> Upsert(string courtId, CourtSettings dto)
     {
         if (!User.CanManageCourt(courtId)) return this.CourtDenied();
+        if (CourtSettingsRules.Error(dto) is string error) return BadRequest(error);
         var existing = await _db.CourtSettings.FindAsync(courtId);
         if (existing != null)
         {

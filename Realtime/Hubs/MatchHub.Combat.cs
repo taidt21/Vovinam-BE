@@ -55,7 +55,8 @@ public partial class MatchHub
                     throw new HubException("Trận hoặc VĐV đã thay đổi. Hãy kiểm tra lịch.");
                 match.CourtId = courtId;
                 match.TrangThai = "dang_thi";
-                next = InitialMatch(match, await _db.CourtSettings.FindAsync(courtId));
+                next = InitialMatch(match,
+                    CourtSettingsRules.ValidOrNull(await _db.CourtSettings.FindAsync(courtId)));
             }
             if (current != null)
             {
@@ -142,6 +143,7 @@ public partial class MatchHub
         if (initial == null || initial["courtId"]?.GetValue<string>() != courtId ||
             !Guid.TryParse(initial["matchId"]?.GetValue<string>(), out var matchId))
             throw new HubException("Dữ liệu mở trận không hợp lệ.");
+        if (CourtSettingsRules.Error(initial) is string error) throw new HubException(error);
 
         await _store.WithCourtLockAsync(courtId, async () =>
         {
@@ -202,6 +204,7 @@ public partial class MatchHub
         JsonObject expected, string? scoreAction)
     {
         var receivedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (CourtSettingsRules.Error(changes) is string error) throw new HubException(error);
         return _store.WithCourtLockAsync(courtId, async () =>
         {
             var next = CopyCurrentMatch(courtId, matchId, runId);
