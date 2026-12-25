@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using VovinamApi.Hubs;
+using VovinamApi.Infrastructure;
 using VovinamApi.Services;
 using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
@@ -45,6 +46,7 @@ public class QuyenLuotHoanThanhController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> MarkDone(QuyenLuotHoanThanhUpsertDto dto)
     {
+        if (!User.CanManageCourt(dto.CourtId)) return this.CourtDenied();
         await using var tx = await _db.BeginCompetitionChangeAsync();
         var existing = await _db.QuyenLuotHoanThanhs.FirstOrDefaultAsync(x =>
             x.EventId == dto.EventId && x.AthleteId == dto.AthleteId && x.TeamId == dto.TeamId);
@@ -94,6 +96,7 @@ public class QuyenLuotHoanThanhController : ControllerBase
     [HttpPost("replay")]
     public async Task<IActionResult> Replay(ReplayQuyenDto dto, [FromServices] LiveCourtStateStore store)
     {
+        if (!User.CanManageCourt(dto.CourtId)) return this.CourtDenied();
         IActionResult result = Conflict("Lượt thi đã thay đổi. Hãy tải lại trước khi cho thi lại.");
         await store.WithCourtLockAsync(dto.CourtId, async () =>
         {
@@ -139,6 +142,7 @@ public class QuyenLuotHoanThanhController : ControllerBase
     [HttpPost("release")]
     public async Task<IActionResult> Release(ReplayQuyenDto dto, [FromServices] LiveCourtStateStore store)
     {
+        if (!User.CanManageCourt(dto.CourtId)) return this.CourtDenied();
         IActionResult result = NoContent();
         await store.WithCourtLockAsync(dto.CourtId, async () =>
         {
@@ -171,6 +175,8 @@ public class QuyenLuotHoanThanhController : ControllerBase
     public async Task<IActionResult> UnmarkDone(
         [FromQuery] Guid eventId, [FromQuery] Guid? athleteId, [FromQuery] Guid? teamId)
     {
+        if (User.AssignedCourt() is string court && !await _db.IsPerformingOnCourtAsync(court, eventId, athleteId, teamId))
+            return this.CourtDenied(QuyenCourtAccess.Denied);
         await using var tx = await _db.BeginCompetitionChangeAsync();
         var existing = await _db.QuyenLuotHoanThanhs.Where(x =>
             x.EventId == eventId && x.AthleteId == athleteId && x.TeamId == teamId).ToListAsync();

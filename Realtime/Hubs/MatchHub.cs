@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VovinamApi.Data;
+using VovinamApi.Infrastructure;
 using VovinamApi.Services;
 
 namespace VovinamApi.Hubs;
@@ -13,12 +14,27 @@ public partial class MatchHub : Hub
     private readonly LiveCourtStateStore _store;
     private readonly ApplicationDbContext _db;
     private readonly ILogger<MatchHub> _logger;
+    private readonly AccountSessions _sessions;
 
-    public MatchHub(LiveCourtStateStore store, ApplicationDbContext db, ILogger<MatchHub> logger)
+    public MatchHub(LiveCourtStateStore store, ApplicationDbContext db, ILogger<MatchHub> logger,
+        AccountSessions sessions)
     {
+        _sessions = sessions;
         _store = store;
         _db = db;
         _logger = logger;
+    }
+
+    public override async Task OnConnectedAsync()
+    {
+        await _sessions.ConnectedAsync(Context, _db);
+        await base.OnConnectedAsync();
+    }
+
+    public override Task OnDisconnectedAsync(Exception? exception)
+    {
+        _sessions.Disconnected(Context);
+        return base.OnDisconnectedAsync(exception);
     }
 
     public string SyncTournament(string? previousVersion, [FromServices] TournamentResetGate gate)
@@ -57,9 +73,8 @@ public partial class MatchHub : Hub
 
     private void EnsureAssignedCourt(string courtId)
     {
-        var assigned = Context.User?.FindFirst("courtId")?.Value;
-        if (!string.IsNullOrEmpty(assigned) && assigned != courtId)
-            throw new HubException("Tài khoản thư ký được phân công cho sân khác.");
+        if (!Context.User.CanManageCourt(courtId))
+            throw new HubException(CourtAccess.Denied);
     }
 
     // Tab Bàn thư ký đang mở cho sân này ("doi_khang"/"quyen"/null) — quyết

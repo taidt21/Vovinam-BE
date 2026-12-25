@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
 using VovinamApi.Hubs;
+using VovinamApi.Infrastructure;
 using VovinamApi.Models;
 using VovinamApi.Services;
 
@@ -18,6 +19,7 @@ public class TrongTaiController : ControllerBase
     private readonly IHubContext<MatchHub> _hub;
     private readonly IWebHostEnvironment _env;
     private readonly PressRules _rules;
+    private const string OtherCourt = "Trọng tài này thuộc sân khác. Chỉ thư ký sân đó hoặc Admin được thay đổi.";
 
     private static readonly HashSet<string> DuoiAnhChoPhep = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -43,6 +45,8 @@ public class TrongTaiController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<TrongTaiDto>> Create(TrongTaiUpsertDto dto)
     {
+        if (string.IsNullOrEmpty(dto.CourtId)) dto.CourtId = User.AssignedCourt();
+        if (!User.CanManageCourt(dto.CourtId)) return this.CourtDenied();
         if (dto.ThuTuGiamDinh is not null)
         {
             var loi = await KiemTraTrungSo(dto.CourtId, dto.ThuTuGiamDinh.Value, null);
@@ -87,6 +91,9 @@ public class TrongTaiController : ControllerBase
     {
         var trongTai = await _db.TrongTais.FirstOrDefaultAsync(t => t.Id == id);
         if (trongTai is null) return NotFound();
+        if (!User.CanManageCourt(trongTai.CourtId)) return this.CourtDenied(OtherCourt);
+        // Được chuyển người của mình sang sân khác, nhưng không được xếp đội hình của sân đó.
+        if (dto.ThuTuGiamDinh is not null && !User.CanManageCourt(dto.CourtId)) return this.CourtDenied(OtherCourt);
 
         if (dto.ThuTuGiamDinh is not null)
         {
@@ -127,6 +134,7 @@ public class TrongTaiController : ControllerBase
     {
         var trongTai = await _db.TrongTais.FirstOrDefaultAsync(t => t.Id == id);
         if (trongTai is null) return NotFound();
+        if (!User.CanManageCourt(trongTai.CourtId)) return this.CourtDenied(OtherCourt);
 
         if (file == null || file.Length == 0) return BadRequest("Chưa chọn file.");
         if (file.Length > AnhKichThuocToiDaByte) return BadRequest("File quá 5MB.");
@@ -175,6 +183,7 @@ public class TrongTaiController : ControllerBase
     {
         var trongTai = await _db.TrongTais.FirstOrDefaultAsync(t => t.Id == id);
         if (trongTai is null) return NotFound();
+        if (!User.CanManageCourt(trongTai.CourtId)) return this.CourtDenied(OtherCourt);
 
         _db.TrongTais.Remove(trongTai);
         await _rules.SaveAsync(_db, trongTai.Id);
@@ -182,36 +191,36 @@ public class TrongTaiController : ControllerBase
         return NoContent();
     }
 
-    // Mở — thiết bị trọng tài tự gọi lúc chọn tên mình ở màn thiết lập,
-    // không đăng nhập admin. Cập nhật kiểu "UPDATE ... WHERE chưa ai
-    // chọn" ngay ở tầng SQL (ExecuteUpdateAsync) thay vì đọc lên rồi ghi
-    // xuống — để 2 thiết bị lỡ bấm trúng cùng 1 tên trong đúng 1 tích
-    // tắc thì CHỈ ĐÚNG 1 request thắng, không có kẽ hở đọc-rồi-ghi khiến
-    // cả 2 đều tưởng mình chọn thành công.
-    [HttpPost("{id}/chon")]
-    public async Task<IActionResult> Chon(Guid id)
-    {
-        var soHangDoi = await _rules.SaveAsync(_db, id, () => _db.TrongTais
-            .Where(t => t.Id == id && !t.DaChonThietBi)
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.DaChonThietBi, true)));
+    public sealed record ClaimResponse(string MaThietBi);
 
-        if (soHangDoi == 0)
+    // Mở cho thiết bị trọng tài chưa đăng nhập, chỉ cần chọn tên. Máy đầu tiên
+    // chọn nhận mã riêng để gửi phiếu, máy khác không chọn hoặc chấm thay tên đó được nữa.
+    // PressRules xử lý lần lượt từng yêu cầu nên hai máy không thể cùng nhận một tên.
+    [HttpPost("{id}/chon")]
+    public async Task<ActionResult<ClaimResponse>> Chon(Guid id)
+    {
+        var token = await _rules.ClaimAsync(_db, id);
+        if (token is null)
         {
-            var tonTai = _rules.Current.Roster.Any(t => t.Id == id);
-            return tonTai
-                ? Conflict("Tên này vừa được người khác chọn mất — tải lại danh sách rồi chọn tên khác.")
+            return _rules.Current.Roster.Any(t => t.Id == id)
+                ? Conflict("Tên này đang được dùng trên máy khác. Nhờ Bàn thư ký bấm Reset lựa chọn nếu cần đổi máy.")
                 : NotFound();
         }
 
         await _hub.Clients.All.SendAsync("TrongTaiChanged");
-        return NoContent();
+        return Ok(new ClaimResponse(token));
     }
 
-    // Gọi lúc thiết bị bấm "Đổi tên/thiết lập lại" — nhả tên ra cho
-    // người khác (hoặc chính người này trên máy khác) chọn lại được.
+    // Chính thiết bị đang giữ tên bấm "Đổi", hoặc Bàn thư ký đúng sân nhả hộ khi máy hỏng.
     [HttpPost("{id}/bo-chon")]
-    public async Task<IActionResult> BoChon(Guid id)
+    public async Task<IActionResult> BoChon(Guid id, [FromHeader(Name = JudgeDeviceFile.Header)] string? device)
     {
+        var judge = _rules.Current.Roster.Find(t => t.Id == id);
+        if (judge is null) return NotFound();
+        var staff = User.IsInRole("Admin") || User.IsInRole("BanThuKy");
+        if (!_rules.Current.OwnsDevice(id, device) && !(staff && User.CanManageCourt(judge.CourtId)))
+            return this.CourtDenied(staff ? OtherCourt : MatchHub.UnknownDevice);
+
         await _rules.SaveAsync(_db, id, () => _db.TrongTais
             .Where(t => t.Id == id)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.DaChonThietBi, false)));

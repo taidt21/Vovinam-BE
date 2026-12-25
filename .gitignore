@@ -367,3 +367,7 @@ wwwroot/assets/
 *.local.txt
 vovinam.db
 vovinam.db-*
+
+# Khóa JWT, mật khẩu quản trị và thiết bị giám định của riêng từng máy.
+appsettings.Local.json
+judge-devices.json

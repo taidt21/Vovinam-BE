@@ -1,6 +1,7 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using VovinamApi.Data;
+using VovinamApi.Infrastructure;
 using VovinamApi.Models;
 
 namespace VovinamApi.Controllers;
@@ -51,6 +52,7 @@ public class CourtSettingsController : ControllerBase
     [HttpPut("{courtId}")]
     public async Task<IActionResult> Upsert(string courtId, CourtSettings dto)
     {
+        if (!User.CanManageCourt(courtId)) return this.CourtDenied();
         var existing = await _db.CourtSettings.FindAsync(courtId);
         if (existing != null)
         {

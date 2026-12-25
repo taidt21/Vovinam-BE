@@ -24,7 +24,6 @@ public partial class LiveCourtStateStore
         // đó, bên còn lại không ảnh hưởng.
         public bool DangNghiDoiKhang { get; set; }
         public bool DangNghiQuyen { get; set; }
-        public ConcurrentDictionary<string, JsonNode> RefereeScores { get; } = new();
     }
 
     private readonly ConcurrentDictionary<string, CourtState> _courts = new();
@@ -92,7 +91,6 @@ public partial class LiveCourtStateStore
             activeMode = s.ActiveMode,
             dangNghiDoiKhang = s.DangNghiDoiKhang,
             dangNghiQuyen = s.DangNghiQuyen,
-            refereeScores = s.RefereeScores.Values.ToList(),
             log = GetLog(courtId),
         };
     }
@@ -129,14 +127,8 @@ public partial class LiveCourtStateStore
     {
         var s = GetOrCreate(courtId);
         s.MatchState = null;
-        s.RefereeScores.Clear();
         _pressWindows.Keys.Where(k => k.StartsWith(courtId + "::")).ToList()
             .ForEach(k => _pressWindows.TryRemove(k, out _));
         _logs.TryRemove(courtId, out _);
     }
-
-    public void SetRefereeScore(string courtId, string giamDinhId, JsonNode score) =>
-        GetOrCreate(courtId).RefereeScores[giamDinhId] = score;
-    public void RemoveRefereeScore(string courtId, string giamDinhId) =>
-        GetOrCreate(courtId).RefereeScores.TryRemove(giamDinhId, out _);
 }

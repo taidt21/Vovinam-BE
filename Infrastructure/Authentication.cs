@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using System.Text;
+using VovinamApi.Data;
+using VovinamApi.Services;
 
 namespace VovinamApi.Infrastructure;
 
@@ -12,9 +14,7 @@ internal static class Authentication
         if (string.IsNullOrWhiteSpace(jwtKey))
         {
             throw new InvalidOperationException(
-                "Thiếu cấu hình Jwt:Key (đang rỗng). Chạy: dotnet user-secrets set \"Jwt:Key\" \"<key>\" " +
-                "trong thư mục vovinam-backend (hoặc set environment variable Jwt__Key nếu chạy bản publish), " +
-                "dùng ĐÚNG 1 giá trị y hệt cho mọi nơi chạy, rồi chạy lại app.");
+                "Jwt:Key đang rỗng. Kiểm tra biến môi trường Jwt__Key hoặc xóa giá trị này để máy chủ tự sinh khóa.");
         }
 
         builder.Services
@@ -33,6 +33,14 @@ internal static class Authentication
                             context.Request.Query.TryGetValue("access_token", out var token))
                             context.Token = token.ToString();
                         return Task.CompletedTask;
+                    },
+                    // Chữ ký đúng vẫn chưa đủ: tài khoản có thể đã bị xóa, đổi mật khẩu hoặc đổi sân.
+                    OnTokenValidated = async context =>
+                    {
+                        var services = context.HttpContext.RequestServices;
+                        if (!await services.GetRequiredService<AccountSessions>().IsValidAsync(
+                            context.Principal, services.GetRequiredService<ApplicationDbContext>()))
+                            context.Fail("Tài khoản đã thay đổi hoặc bị xóa.");
                     },
                 };
                 options.TokenValidationParameters = new TokenValidationParameters

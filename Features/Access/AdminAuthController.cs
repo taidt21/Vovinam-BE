@@ -7,7 +7,9 @@ using System.Security.Claims;
 using System.Text;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
+using VovinamApi.Infrastructure;
 using VovinamApi.Models;
+using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
 
@@ -17,10 +19,12 @@ public class AdminAuthController : ControllerBase
 {
     private readonly IConfiguration _config;
     private readonly ApplicationDbContext _db;
+    private readonly AccountSessions _sessions;
     private readonly IPasswordHasher<BanThuKyAccount> _hasher = new PasswordHasher<BanThuKyAccount>();
 
-    public AdminAuthController(IConfiguration config, ApplicationDbContext db)
+    public AdminAuthController(IConfiguration config, ApplicationDbContext db, AccountSessions sessions)
     {
+        _sessions = sessions;
         _config = config;
         _db = db;
     }
@@ -41,7 +45,7 @@ public class AdminAuthController : ControllerBase
             && dto.Username == adminUsername && dto.Password == adminPassword)
             return Ok(new AdminAuthResponseDto
             {
-                Token = GenerateJwt("admin", "Admin", null),
+                Token = GenerateJwt("admin", "Admin", null, null, _sessions.AdminStamp()),
                 Role = "Admin",
                 CourtId = null,
             });
@@ -56,7 +60,8 @@ public class AdminAuthController : ControllerBase
             if (ketQua == PasswordVerificationResult.Success || ketQua == PasswordVerificationResult.SuccessRehashNeeded)
                 return Ok(new AdminAuthResponseDto
                 {
-                    Token = GenerateJwt(account.Username, "BanThuKy", account.CourtId),
+                    Token = GenerateJwt(account.Username, "BanThuKy", account.CourtId,
+                        account.Id, AccountSessions.Stamp(account)),
                     Role = "BanThuKy",
                     CourtId = account.CourtId,
                 });
@@ -65,15 +70,18 @@ public class AdminAuthController : ControllerBase
         return Unauthorized("Sai tên đăng nhập hoặc mật khẩu");
     }
 
-    private string GenerateJwt(string ten, string vaiTro, string? courtId)
+    private string GenerateJwt(string ten, string vaiTro, string? courtId, Guid? accountId, string stamp)
     {
         var claims = new List<Claim>
         {
             new(ClaimTypes.Name, ten),
             new(ClaimTypes.Role, vaiTro),
+            new(AccountSessions.StampClaim, stamp),
         };
+        if (accountId is Guid id)
+            claims.Add(new Claim(AccountSessions.AccountClaim, id.ToString()));
         if (!string.IsNullOrEmpty(courtId))
-            claims.Add(new Claim("courtId", courtId));
+            claims.Add(new Claim(CourtAccess.CourtClaim, courtId));
 
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_config["Jwt:Key"]!));
         var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);

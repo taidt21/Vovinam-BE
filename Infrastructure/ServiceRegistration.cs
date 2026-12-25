@@ -27,6 +27,7 @@ internal static class ServiceRegistration
         builder.Services.AddHostedService(provider => provider.GetRequiredService<PressJournal>());
         builder.Services.AddSingleton<LiveCourtStateStore>();
         builder.Services.AddSingleton<ManHinhCongKhaiLauncher>();
+        builder.Services.AddSingleton<AccountSessions>();
 
         builder.Services.AddScoped<MatchResultService>();
         builder.Services.AddScoped<QuyenScoreService>();

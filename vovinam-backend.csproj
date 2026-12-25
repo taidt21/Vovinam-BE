@@ -27,6 +27,11 @@
 		<PackageReference Include="ClosedXML" Version="0.104.2" />
 	</ItemGroup>
 
+	<!-- Khóa JWT và mật khẩu của riêng máy này, không đưa vào bản build hoặc bản phát hành. -->
+	<ItemGroup>
+	  <Content Update="appsettings.Local.json" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+	</ItemGroup>
+
 	<ItemGroup>
 	  <Folder Include="Data\" />
 	  <Folder Include="wwwroot\" />

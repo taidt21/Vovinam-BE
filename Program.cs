@@ -23,6 +23,7 @@ if (args is ["--backup"])
 }
 
 var builder = WebApplication.CreateBuilder(args);
+builder.AddLocalSettings();
 builder.AddTournamentServices();
 builder.AddTournamentAuthentication();
 builder.AddPortalCors();

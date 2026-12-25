@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
 using VovinamApi.Hubs;
+using VovinamApi.Infrastructure;
 using VovinamApi.Models;
 using VovinamApi.Services;
 using VovinamApi.Services.Results;
@@ -49,6 +50,8 @@ public partial class MatchesController : ControllerBase
         // Lấy khóa sân trước giao dịch để phiếu đang chờ vẫn ghi được vào SQLite.
         var court = await _db.Matches.Where(m => m.Id == id && m.TrangThai == "dang_thi")
             .Select(m => m.CourtId).SingleOrDefaultAsync();
+        if ((court != null && !User.CanManageCourt(court)) || (dto.CourtId != null && !User.CanManageCourt(dto.CourtId)))
+            return this.CourtDenied();
         if (court == null) return await UpdateCore(id, dto, store, null);
 
         IActionResult? result = null;

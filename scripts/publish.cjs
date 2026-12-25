@@ -75,7 +75,7 @@ function build() {
 
   console.log('2. Stage backend va giao dien');
   fs.mkdirSync(project);
-  const skip = new Set(['bin', 'obj', '.git', '.vs', 'wwwroot', 'logs', 'node_modules']);
+  const skip = new Set(['bin', 'obj', '.git', '.vs', 'wwwroot', 'logs', 'node_modules', 'appsettings.local.json']);
   for (const entry of entries(backend)) {
     if (skip.has(entry.name.toLowerCase()) || /^(vovinam\.(db|fdb)($|-)|firebird\.active$|pending-presses$|backups$)/i.test(entry.name)) continue;
     fs.cpSync(path.join(backend, entry.name), path.join(project, entry.name), { recursive: true });

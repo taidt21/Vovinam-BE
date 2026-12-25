@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 using VovinamApi.DTOs;
 using VovinamApi.Models;
+using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
 
@@ -21,8 +22,11 @@ public class BanThuKyAccountsController : ControllerBase
     // cần đăng ký vào DI container trong Program.cs.
     private readonly IPasswordHasher<BanThuKyAccount> _hasher = new PasswordHasher<BanThuKyAccount>();
 
-    public BanThuKyAccountsController(ApplicationDbContext db)
+    private readonly AccountSessions _sessions;
+
+    public BanThuKyAccountsController(ApplicationDbContext db, AccountSessions sessions)
     {
+        _sessions = sessions;
         _db = db;
     }
 
@@ -60,12 +64,15 @@ public class BanThuKyAccountsController : ControllerBase
         var account = await _db.BanThuKyAccounts.FindAsync(id);
         if (account is null) return NotFound();
 
+        var before = AccountSessions.Stamp(account);
         account.TenHienThi = dto.TenHienThi;
         account.CourtId = dto.CourtId;
         if (!string.IsNullOrWhiteSpace(dto.PasswordMoi))
             account.PasswordHash = _hasher.HashPassword(account, dto.PasswordMoi);
 
         await _db.SaveChangesAsync();
+        // Đổi mật khẩu hoặc sân thì phải đăng nhập lại. Đổi tên hiển thị thì không.
+        if (AccountSessions.Stamp(account) != before) _sessions.Revoke(id);
         return NoContent();
     }
 
@@ -77,6 +84,7 @@ public class BanThuKyAccountsController : ControllerBase
 
         _db.BanThuKyAccounts.Remove(account);
         await _db.SaveChangesAsync();
+        _sessions.Revoke(id);
         return NoContent();
     }
 

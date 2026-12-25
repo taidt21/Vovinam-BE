@@ -103,7 +103,7 @@ public partial class MatchHub
         => Clients.Caller.SendAsync("PressRejected", "Hãy tải lại trang trọng tài để đồng bộ phiên chấm.");
 
     public async Task<string?> PressLightForRound(string courtId, Guid matchId, int round, string sessionId,
-        Guid judgeId, string color, int points, string? matchTimeLabel)
+        Guid judgeId, string color, int points, string? matchTimeLabel, string? deviceToken)
     {
         if (color is not ("do" or "xanh") || points is not (1 or 2) || string.IsNullOrEmpty(sessionId))
             return "Lượt bấm không hợp lệ.";
@@ -114,6 +114,8 @@ public partial class MatchHub
 
         var assignment = _store.Rules.Current.Find(judgeId, courtId);
         if (assignment == null) return UnassignedJudge;
+        // Mã giám định là công khai. Chỉ thiết bị đã nhận tên mới được bấm thay cho tên đó.
+        if (!_store.Rules.Current.OwnsDevice(judgeId, deviceToken)) return UnknownDevice;
 
         // Giữ thứ tự nhận trước khi phát đèn. Không chờ ghi phiếu trước hoặc
         // chờ gửi đèn xong mới tính điểm.
@@ -133,6 +135,7 @@ public partial class MatchHub
 
     private const string InactiveSession = "Trận đã dừng hoặc đổi hiệp. Lượt bấm cũ đã được bỏ qua.";
     private const string UnassignedJudge = "Bạn chưa được xếp vị trí giám định trên sân này.";
+    internal const string UnknownDevice = "Thiết bị này chưa nhận tên giám định. Bấm Đổi rồi chọn lại tên.";
     private const string ExpiredPress = "Đồng hồ đã hết giờ hoặc chưa sẵn sàng, lượt bấm chưa được tính.";
 
     private JsonObject? CurrentPressState(string courtId, Guid matchId, int round, string sessionId)
@@ -225,18 +228,5 @@ public partial class MatchHub
             if (scoreLog != null) await group.SendAsync("LogEntryAdded", courtId, scoreLog);
         });
         return null;
-    }
-
-    public async Task SubmitRefereeScore(string courtId, string giamDinhId, JsonElement score)
-    {
-        var node = JsonNode.Parse(score.GetRawText());
-        if (node != null) _store.SetRefereeScore(courtId, giamDinhId, node);
-        await Clients.OthersInGroup(GroupName(courtId)).SendAsync("RefereeScoreUpdated", courtId, score);
-    }
-
-    public async Task RemoveRefereeScore(string courtId, string giamDinhId)
-    {
-        _store.RemoveRefereeScore(courtId, giamDinhId);
-        await Clients.OthersInGroup(GroupName(courtId)).SendAsync("RefereeScoreRemoved", courtId, giamDinhId);
     }
 }

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Runtime.Versioning;
+using VovinamApi.Infrastructure;
 using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
@@ -96,6 +97,7 @@ public class ManHinhCongKhaiLauncherController : ControllerBase
         {
             return BadRequest(new { message = "Thiếu sân cần hiện." });
         }
+        if (!User.CanManageCourt(req.San)) return this.CourtDenied();
 
         // Dùng đúng scheme/host của chính request đang gọi lên (khớp
         // đúng IP/cổng backend hiện tại) thay vì tự đoán — luôn đúng dù
@@ -115,6 +117,7 @@ public class ManHinhCongKhaiLauncherController : ControllerBase
         {
             return BadRequest(new { message = "Thiếu sân cần đóng." });
         }
+        if (!User.CanManageCourt(req.San)) return this.CourtDenied();
 
         var (thanhCong, thongBao) = _launcher.Dong(req.San);
         return thanhCong

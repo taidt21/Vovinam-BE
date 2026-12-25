@@ -30,7 +30,7 @@ public class QuyenResultsController : ControllerBase
         return Ok(results.Select(ToDto));
     }
 
-    [Authorize(Roles = "Admin,BanThuKy")]
+    [Authorize(Roles = "Admin")]
     [HttpPut]
     public async Task<ActionResult<QuyenResultDto>> Upsert(QuyenResultUpsertDto dto)
     {
