@@ -12,6 +12,8 @@ const project = path.join(work, 'project');
 const staged = path.join(work, 'release');
 const output = path.join(bin, 'publish');
 const backups = path.join(work, 'previous');
+// Có tệp này nghĩa là phiên trước đã cài xong hoặc đã trả lại bản cũ, chỉ chưa dọn được thư mục tạm.
+const finished = path.join(bin, '.vovinam-publish-done');
 const undo = [];
 
 function run(command, args, cwd) {
@@ -77,7 +79,9 @@ function build() {
   console.log('3. Publish win-x64 vao thu muc tam');
   run('dotnet', ['publish', 'vovinam-backend.csproj', '-c', 'Release', '-o', staged,
     '-r', 'win-x64', '--self-contained', 'true', '-p:PublishSingleFile=true',
-    '-p:IncludeNativeLibrariesForSelfExtract=true'], project);
+    '-p:IncludeNativeLibrariesForSelfExtract=true',
+    // Không để tiến trình build chạy ngầm giữ thư mục tạm.
+    '-nodeReuse:false', '-p:UseSharedCompilation=false'], project);
   requireFile(path.join(staged, 'vovinam-backend.exe'));
   requireFile(path.join(staged, 'wwwroot', 'index.html'));
   stageFirebird();
@@ -137,8 +141,17 @@ function install() {
   installEntry(path.join(stagedWeb, 'index.html'), path.join(web, 'index.html'));
 }
 
+// Windows có thể giữ tệp vừa tạo thêm vài giây, nên thử lại trước khi bỏ cuộc.
+function removeWork() {
+  fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+}
+
 function main() {
   fs.mkdirSync(bin, { recursive: true });
+  if (fs.existsSync(finished)) {
+    removeWork();
+    fs.rmSync(finished);
+  }
   try { fs.mkdirSync(work); } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     throw new Error('Da co phien build hoac du lieu can khoi phuc tai: ' + work);
@@ -159,8 +172,13 @@ function main() {
     throw error;
   } finally {
     if (cleanup) {
-      try { fs.rmSync(work, { recursive: true, force: true }); }
-      catch (error) { console.warn('Chua don duoc thu muc tam:', work, error.message); }
+      try {
+        fs.writeFileSync(finished, '');
+        removeWork();
+        fs.rmSync(finished);
+      } catch (error) {
+        console.warn('Chua don duoc thu muc tam, lan build sau se tu don:', error.message);
+      }
     }
   }
 }
