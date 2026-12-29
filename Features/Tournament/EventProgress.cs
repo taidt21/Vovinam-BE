@@ -31,13 +31,28 @@ internal static class EventProgress
         return started;
     }
 
+    // Đọc trong giao dịch bốc thăm. Một đội là một đơn vị có VĐV đăng ký nội dung đồng đội.
+    internal static async Task<string?> DrawRosterErrorAsync(this ApplicationDbContext db,
+        Guid eventId, bool team, IEnumerable<Guid> entrants)
+    {
+        var query = db.Registrations.Where(r => r.EventId == eventId);
+        var registered = team
+            ? await query.Select(r => r.Athlete!.TeamId).Distinct().ToListAsync()
+            : await query.Select(r => r.AthleteId).ToListAsync();
+        var requested = entrants.ToList();
+        if (requested.Count == registered.Count && registered.ToHashSet().SetEquals(requested)) return null;
+        var unit = team ? "đội" : "VĐV";
+        return $"Danh sách bốc thăm không khớp đăng ký ({requested.Count}/{registered.Count} {unit}). " +
+            "Hãy tải lại trang để kiểm tra danh sách trước khi bốc thăm.";
+    }
+
     // Trả về câu báo lỗi nếu có nội dung đã bốc thăm trong danh sách.
     internal static async Task<string?> DrawnErrorAsync(this ApplicationDbContext db, IEnumerable<Guid> eventIds, string action)
     {
         var drawn = await db.DrawnEventsAsync();
         drawn.IntersectWith(eventIds);
-        var names = await db.Events.Where(e => drawn.Contains(e.Id)).Select(e => e.Ten).ToListAsync();
-        return names.Count == 0 ? null
-            : $"{action} vì đã bốc thăm: {string.Join(", ", names)}. Nếu nội dung chưa thi, hãy bấm Reset bốc thăm trước.";
+        var events = await db.Events.AsNoTracking().Where(e => drawn.Contains(e.Id)).ToListAsync();
+        return events.Count == 0 ? null
+            : $"{action} vì đã bốc thăm: {string.Join(", ", events.Select(EventNames.Full))}. Nếu nội dung chưa thi, hãy bấm Reset bốc thăm trước.";
     }
 }

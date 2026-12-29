@@ -33,146 +33,94 @@ public class DashboardAthletesController : ControllerBase
     }
     [Authorize(Roles = "Admin")]
     [HttpPost]
-    public async Task<ActionResult<DashboardAthleteDto>> Create(DashboardAthleteUpsertDto dto)
-    {
-        if (!await _db.Teams.AnyAsync(t => t.Id == dto.TeamId))
-            return BadRequest("Đoàn không tồn tại");
-        if (await _db.DrawnErrorAsync(dto.EventIds, "Không thể đăng ký thêm VĐV") is string drawn) return Conflict(drawn);
+    public Task<ActionResult<DashboardAthleteDto>> Create(DashboardAthleteUpsertDto dto) => Save(null, dto);
 
-        // URL WordPress chỉ là nguồn ban đầu. Backend cố tải ảnh về local;
-        // nếu URL lỗi thì vẫn tạo VĐV bình thường với ảnh = null.
-        var localImage = await _athleteImages.TryDownloadAsync(
-            NormalizeAnhDaiDien(dto.AnhDaiDien),
-            HttpContext.RequestAborted);
-
-        var athlete = new Athlete
-        {
-            Id = Guid.NewGuid(),
-            TeamId = dto.TeamId,
-            HoTen = dto.HoTen,
-            NamSinh = dto.NamSinh,
-            GioiTinh = ParseGioiTinh(dto.GioiTinh),
-            NhomTuoi = dto.NhomTuoi,
-            AnhDaiDien = localImage,
-        };
-        _db.Athletes.Add(athlete);
-
-        foreach (var eventId in dto.EventIds)
-            _db.Registrations.Add(new Registration { Id = Guid.NewGuid(), AthleteId = athlete.Id, EventId = eventId });
-
-        try
-        {
-            await _db.SaveChangesAsync();
-        }
-        catch
-        {
-            // Ảnh đã tải xong nhưng DB không lưu được thì dọn file để không rác.
-            _athleteImages.DeleteLocalFile(localImage);
-            throw;
-        }
-
-        await _hub.Clients.All.SendAsync("AthletesChanged");
-        return CreatedAtAction(nameof(GetAll), new DashboardAthleteDto
-        {
-            Id = athlete.Id,
-            HoTen = athlete.HoTen,
-            NamSinh = athlete.NamSinh,
-            GioiTinh = dto.GioiTinh,
-            NhomTuoi = athlete.NhomTuoi,
-            AnhDaiDien = athlete.AnhDaiDien,
-            TeamId = athlete.TeamId,
-            EventIds = dto.EventIds,
-        });
-    }
     [Authorize(Roles = "Admin")]
     [HttpPut("{id}")]
-    public async Task<IActionResult> Update(Guid id, DashboardAthleteUpsertDto dto)
+    public Task<ActionResult<DashboardAthleteDto>> Update(Guid id, DashboardAthleteUpsertDto dto) => Save(id, dto);
+
+    private async Task<ActionResult<DashboardAthleteDto>> Save(Guid? id, DashboardAthleteUpsertDto dto)
     {
-        var athlete = await _db.Athletes.Include(a => a.Registrations).FirstOrDefaultAsync(a => a.Id == id);
-        if (athlete is null) return NotFound();
-
-        if (!await _db.Teams.AnyAsync(t => t.Id == dto.TeamId))
-            return BadRequest("Đoàn không tồn tại");
-        // Cùng quy tắc với nhập Excel: không đổi thành phần sau bốc thăm. Sửa thông tin khác vẫn được.
-        var changedEvents = athlete.Registrations.Select(r => r.EventId).ToHashSet();
-        changedEvents.SymmetricExceptWith(dto.EventIds);
-        if (await _db.DrawnErrorAsync(changedEvents, "Không thể đổi nội dung đăng ký") is string drawn) return Conflict(drawn);
-
-        var oldImage = athlete.AnhDaiDien;
-        var requestedImage = NormalizeAnhDaiDien(dto.AnhDaiDien);
-        var imageToSave = oldImage;
-        var shouldDeleteOldImage = false;
-
-        if (requestedImage is null)
+        if (dto.GioiTinh is not ("nam" or "nu")) return BadRequest("Giới tính không hợp lệ.");
+        var requested = NormalizeAnhDaiDien(dto.AnhDaiDien);
+        var remote = requested != null && !_athleteImages.IsManagedLocalPath(requested);
+        Guid? teamBeforeDownload = null;
+        if (remote && id.HasValue)
         {
-            // Người dùng xóa link ảnh trong form.
-            imageToSave = null;
-            shouldDeleteOldImage = true;
+            teamBeforeDownload = await _db.Athletes.Where(a => a.Id == id)
+                .Select(a => (Guid?)a.TeamId).SingleOrDefaultAsync();
+            if (teamBeforeDownload == null) return NotFound();
         }
-        else if (_athleteImages.IsManagedLocalPath(requestedImage))
-        {
-            // Frontend gửi lại đúng đường dẫn local đang có.
-            imageToSave = requestedImage;
-        }
-        else
-        {
-            // Người dùng nhập URL WordPress mới: tải file mới trước. Nếu tải
-            // thất bại thì giữ ảnh cũ để PUT không vô tình làm mất ảnh.
-            var downloaded = await _athleteImages.TryDownloadAsync(
-                requestedImage,
-                HttpContext.RequestAborted);
-            if (downloaded is not null)
-            {
-                imageToSave = downloaded;
-                shouldDeleteOldImage = true;
-            }
-        }
-
-        await using var tx = await _db.Database.BeginTransactionAsync();
-        var currentTeam = await _db.Athletes.Where(a => a.Id == id).Select(a => (Guid?)a.TeamId).SingleOrDefaultAsync();
-        if (currentTeam != athlete.TeamId || (currentTeam != dto.TeamId && (
-            await _db.Matches.AnyAsync(m => (m.AthleteRedId == id || m.AthleteBlueId == id)
-                && (m.TrangThai != "cho_thi" || m.NguoiThangId != null))
-            || await _db.QuyenResults.AnyAsync(r => r.AthleteId == id)
-            || await _db.QuyenJudgeScores.AnyAsync(r => r.AthleteId == id)
-            || await _db.QuyenLuotHoanThanhs.AnyAsync(r => r.AthleteId == id))))
-        {
-            if (shouldDeleteOldImage && imageToSave != oldImage && imageToSave != null)
-                _athleteImages.DeleteLocalFile(imageToSave);
-            return Conflict("Không thể chuyển đoàn khi hồ sơ vừa thay đổi hoặc VĐV đã có dữ liệu thi đấu.");
-        }
-        athlete.TeamId = dto.TeamId;
-        athlete.HoTen = dto.HoTen;
-        athlete.NamSinh = dto.NamSinh;
-        athlete.GioiTinh = ParseGioiTinh(dto.GioiTinh);
-        athlete.NhomTuoi = dto.NhomTuoi;
-        athlete.AnhDaiDien = imageToSave;
-
-        _db.Registrations.RemoveRange(athlete.Registrations);
-        foreach (var eventId in dto.EventIds)
-            _db.Registrations.Add(new Registration { Id = Guid.NewGuid(), AthleteId = athlete.Id, EventId = eventId });
-
+        // Tải ảnh bên ngoài khóa ghi. Chỉ dọn tệp vừa tải nếu yêu cầu bị từ chối.
+        var downloaded = remote ? await _athleteImages.TryDownloadAsync(requested, HttpContext.RequestAborted) : null;
+        var committed = false;
+        Athlete athlete;
+        string? oldImage;
         try
         {
+            await using var tx = await _db.BeginCompetitionChangeAsync();
+            if (!await _db.Teams.AnyAsync(t => t.Id == dto.TeamId))
+                return BadRequest("Đoàn không tồn tại");
+            if (id is Guid athleteId)
+            {
+                var existing = await _db.Athletes.Include(a => a.Registrations).FirstOrDefaultAsync(a => a.Id == athleteId);
+                if (existing is null) return NotFound();
+                if (remote && existing.TeamId != teamBeforeDownload)
+                    return Conflict("Đoàn của VĐV vừa thay đổi trong lúc tải ảnh. Hãy tải lại hồ sơ.");
+                athlete = existing;
+            }
+            else athlete = new Athlete { Id = Guid.NewGuid(), TeamId = dto.TeamId };
+
+            var wanted = dto.EventIds.ToHashSet();
+            var current = athlete.Registrations.Select(r => r.EventId).ToHashSet();
+            var changed = current.ToHashSet();
+            changed.SymmetricExceptWith(wanted);
+            if (athlete.TeamId != dto.TeamId)
+            {
+                // Đổi đoàn cũng đổi thành viên đội dù danh sách mã nội dung giữ nguyên.
+                changed.UnionWith(await _db.Events.Where(e => current.Contains(e.Id) && e.HinhThucThi == HinhThucThi.Doi)
+                    .Select(e => e.Id).ToListAsync());
+                if (await _db.Matches.AnyAsync(m => (m.AthleteRedId == athlete.Id || m.AthleteBlueId == athlete.Id)
+                        && (m.TrangThai != "cho_thi" || m.NguoiThangId != null))
+                    || await _db.QuyenResults.AnyAsync(r => r.AthleteId == athlete.Id)
+                    || await _db.QuyenJudgeScores.AnyAsync(r => r.AthleteId == athlete.Id)
+                    || await _db.QuyenLuotHoanThanhs.AnyAsync(r => r.AthleteId == athlete.Id))
+                    return Conflict("Không thể chuyển đoàn khi VĐV đã có dữ liệu thi đấu.");
+            }
+            var action = id == null ? "Không thể đăng ký thêm VĐV"
+                : athlete.TeamId != dto.TeamId ? "Không thể chuyển đoàn" : "Không thể đổi nội dung đăng ký";
+            if (changed.Count > 0 && await _db.DrawnErrorAsync(changed, action) is string drawn)
+                return Conflict(drawn);
+            if (wanted.Count > 0 && await _db.Events.CountAsync(e => wanted.Contains(e.Id)) != wanted.Count)
+                return Conflict("Nội dung đăng ký đã thay đổi. Hãy tải lại danh sách.");
+
+            oldImage = athlete.AnhDaiDien;
+            athlete.TeamId = dto.TeamId;
+            athlete.HoTen = dto.HoTen;
+            athlete.NamSinh = dto.NamSinh;
+            athlete.GioiTinh = dto.GioiTinh == "nam" ? GioiTinh.Nam : GioiTinh.Nu;
+            athlete.NhomTuoi = dto.NhomTuoi;
+            athlete.AnhDaiDien = remote ? downloaded ?? oldImage : requested;
+            if (id == null) _db.Athletes.Add(athlete);
+
+            _db.Registrations.RemoveRange(athlete.Registrations.Where(r => !wanted.Contains(r.EventId)).ToList());
+            foreach (var eventId in wanted.Except(current))
+                _db.Registrations.Add(new Registration { Id = Guid.NewGuid(), AthleteId = athlete.Id, EventId = eventId });
+
             await _db.SaveChangesAsync();
             await tx.CommitAsync();
+            committed = true;
         }
-        catch
+        finally
         {
-            // Nếu vừa tải ảnh mới mà DB update lỗi, dọn ảnh mới; ảnh cũ vẫn còn.
-            if (!string.Equals(imageToSave, oldImage, StringComparison.OrdinalIgnoreCase))
-                _athleteImages.DeleteLocalFile(imageToSave);
-            throw;
+            if (!committed && downloaded != null) _athleteImages.DeleteLocalFile(downloaded);
         }
 
-        if (shouldDeleteOldImage
-            && !string.Equals(oldImage, imageToSave, StringComparison.OrdinalIgnoreCase))
-        {
+        if (oldImage != null && (requested == null || downloaded != null) && oldImage != athlete.AnhDaiDien)
             _athleteImages.DeleteLocalFile(oldImage);
-        }
-
         await _hub.Clients.All.SendAsync("AthletesChanged");
-        return NoContent();
+        if (id != null) return NoContent();
+        return CreatedAtAction(nameof(GetAll), ToDto(athlete));
     }
     [Authorize(Roles = "Admin")]
     [HttpDelete("{id}")]
@@ -222,13 +170,6 @@ public class DashboardAthletesController : ControllerBase
         var trimmed = value?.Trim();
         return string.IsNullOrWhiteSpace(trimmed) ? null : trimmed;
     }
-
-    private static GioiTinh ParseGioiTinh(string s) => s switch
-    {
-        "nam" => GioiTinh.Nam,
-        "nu" => GioiTinh.Nu,
-        _ => throw new ArgumentException($"Giá trị 'gioiTinh' không hợp lệ: {s}"),
-    };
 
     private static string GioiTinhToString(GioiTinh g) => g switch
     {

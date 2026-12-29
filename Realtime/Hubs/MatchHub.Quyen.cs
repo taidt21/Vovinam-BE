@@ -52,6 +52,7 @@ public partial class MatchHub
 
             if (opening)
             {
+                await EnsureCourtExistsAsync(courtId);
                 if (live != null && (before != "cho_bat_dau" || live["replayOf"] != null))
                     throw new HubException("Hãy hoàn tất lượt hiện tại trước khi đổi lượt.");
                 if (await _db.QuyenLuotHoanThanhs.AnyAsync(x => x.EventId == eventId

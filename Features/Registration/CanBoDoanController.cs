@@ -57,33 +57,15 @@ public class CanBoDoanController : ControllerBase
             return BadRequest("Không tìm thấy đơn vị.");
         }
 
-        // URL ảnh (VD từ Excel import, cột "Link ảnh") chỉ là nguồn ban
-        // đầu — tự tải về lưu local NGAY LÚC TẠO, y hệt cách VĐV đang
-        // làm. Lý do: PDF in thẻ (html2canvas) cần ảnh cùng gốc mới chụp
-        // được ổn định, ảnh nằm thẳng bên WordPress dễ dính lỗi CORS.
-        // Tải lỗi thì vẫn tạo bình thường với ảnh = null, không chặn.
-        var localImage = await _anhService.TryDownloadAsync(
-            dto.AnhDaiDien, HttpContext.RequestAborted, ThuMucAnh);
-
         var canBo = new CanBoDoan
         {
             Id = Guid.NewGuid(),
             HoTen = dto.HoTen,
             VaiTro = dto.VaiTro,
             TeamId = dto.TeamId,
-            AnhDaiDien = localImage,
         };
         _db.CanBoDoans.Add(canBo);
-
-        try
-        {
-            await _db.SaveChangesAsync();
-        }
-        catch
-        {
-            _anhService.DeleteLocalFile(localImage, ThuMucAnh);
-            throw;
-        }
+        await _db.SaveChangesAsync();
 
         canBo.Team = team;
         return CreatedAtAction(nameof(GetAll), ToDto(canBo));

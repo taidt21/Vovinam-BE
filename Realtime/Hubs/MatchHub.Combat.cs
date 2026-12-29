@@ -45,6 +45,7 @@ public partial class MatchHub
             JsonObject? next = null;
             if (nextId is Guid id)
             {
+                await EnsureCourtExistsAsync(courtId);
                 var match = await _db.Matches.Include(m => m.Event)
                     .Include(m => m.AthleteRed).ThenInclude(a => a!.Team)
                     .Include(m => m.AthleteBlue).ThenInclude(a => a!.Team)
@@ -84,6 +85,14 @@ public partial class MatchHub
         });
     }
 
+    // Kiểm tra trong cùng khóa ghi với thao tác giảm số sân, kể cả khi máy thư ký còn giữ danh sách cũ.
+    private async Task EnsureCourtExistsAsync(string courtId)
+    {
+        var count = await _db.Tournaments.OrderBy(t => t.Id).Select(t => (int?)t.SoSan).FirstOrDefaultAsync() ?? 1;
+        if (!courtId.StartsWith('c') || !int.TryParse(courtId[1..], out var n) || n < 1 || n > count || courtId != $"c{n}")
+            throw new HubException("Sân không còn trong cấu hình giải. Hãy tải lại danh sách sân.");
+    }
+
     private static JsonObject InitialMatch(Match match, CourtSettings? settings)
     {
         var red = match.AthleteRed!;
@@ -97,7 +106,7 @@ public partial class MatchHub
             ["matchRunId"] = Guid.NewGuid().ToString("N"),
             // Khi mở lại cùng mã trận, không đưa nhật ký lượt cũ lên sân sau khi khởi động lại.
             ["logFromUtc"] = DateTimeOffset.UtcNow.ToString("O"),
-            ["tenNoiDung"] = match.Event!.Ten,
+            ["tenNoiDung"] = EventNames.Full(match.Event!),
             ["vong"] = match.Vong,
             ["tenDo"] = red.HoTen,
             ["donViDo"] = red.Team?.Ten ?? "",

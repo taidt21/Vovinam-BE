@@ -15,10 +15,25 @@ internal static class TournamentArchive
 {
     internal const string Format = "vovinam-giai";
     // Tăng khi tệp mới không còn đọc được bằng cách cũ. Chỉ thêm cột thì không cần tăng.
-    internal const int Version = 1;
+    // 2: tên nội dung chỉ còn tên bài, hạng cân dưới, trên và số người mỗi đội nằm ở cột riêng.
+    internal const int Version = 2;
 
     private static readonly HashSet<string> ImageTypes = new(StringComparer.OrdinalIgnoreCase)
         { ".jpg", ".jpeg", ".png", ".webp", ".avif", ".svg" };
+
+    private static string? ImageField(string table) => table switch
+    {
+        "vdv" or "canBoDoan" or "trongTai" => "anhDaiDien",
+        "doan" => "logoUrl",
+        "logo" => "duongDan",
+        _ => null
+    };
+
+    private static void CheckImage(string? path, HashSet<string> saved)
+    {
+        if (path?.StartsWith("/uploads/", StringComparison.OrdinalIgnoreCase) == true && !saved.Contains(path))
+            throw new InvalidDataException($"Thiếu ảnh {path}. Hãy kiểm tra lại bản sao lưu và ảnh của giải.");
+    }
 
     private abstract class Table(string name, bool clearFirst)
     {
@@ -105,7 +120,7 @@ internal static class TournamentArchive
     }
 
     internal static async Task WriteAsync(List<(string Name, JsonArray Rows)> data, DateTimeOffset at,
-        string webRoot, System.IO.Pipelines.PipeWriter output, ILogger logger, CancellationToken token)
+        string webRoot, Stream output, CancellationToken token)
     {
         await using var json = new Utf8JsonWriter(output,
             new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
@@ -123,45 +138,67 @@ internal static class TournamentArchive
         json.WriteEndObject();
         json.WriteStartObject("anh");
         var uploads = Path.Combine(webRoot, "uploads");
+        var saved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (Directory.Exists(uploads))
             foreach (var file in Directory.EnumerateFiles(uploads, "*", SearchOption.AllDirectories)
                          .Where(f => ImageTypes.Contains(Path.GetExtension(f))))
             {
-                byte[] bytes;
-                try { bytes = await File.ReadAllBytesAsync(file, token); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    logger.LogWarning(ex, "Không đọc được ảnh {File} khi xuất dữ liệu giải.", file);
-                    continue;
-                }
-                json.WriteBase64String(Path.GetRelativePath(uploads, file).Replace('\\', '/'), bytes);
+                var name = Path.GetRelativePath(uploads, file).Replace('\\', '/');
+                if (new FileInfo(file).Length > TournamentArchiveFile.MaxImageBytes)
+                    throw new InvalidDataException($"Ảnh {name} vượt quá 5 MiB.");
+                var bytes = await File.ReadAllBytesAsync(file, token);
+                if (bytes.Length is 0 or > TournamentArchiveFile.MaxImageBytes)
+                    throw new InvalidDataException($"Ảnh {name} trống hoặc vượt quá 5 MiB. Hãy kiểm tra trước khi sao lưu.");
+                json.WriteBase64String(name, bytes);
+                saved.Add("/uploads/" + name);
                 await FlushAsync();
             }
         json.WriteEndObject();
+        // Ảnh có thể bị thay hoặc xóa trong lúc đọc dữ liệu. Không trả thành công khi thiếu ảnh.
+        foreach (var (name, rows) in data)
+        {
+            if (ImageField(name) is not string field) continue;
+            foreach (var row in rows) CheckImage((string?)row?[field], saved);
+        }
+        json.WriteNumber("soAnh", saved.Count);
         json.WriteEndObject();
         await FlushAsync();
 
         async Task FlushAsync()
         {
             await json.FlushAsync(token);
-            await output.FlushAsync(token);
+            if (output.Position > TournamentArchiveFile.MaxBytes)
+                throw new InvalidDataException("Dữ liệu vượt giới hạn nhập 8 GiB. Hãy dừng máy chủ và dùng --backup trước khi xóa giải.");
         }
     }
 
     // Chỉ gọi khi đã chặn các yêu cầu khác. Lỗi ở bất kỳ bước nào thì phần mềm vẫn trống như cũ.
-    internal static async Task ImportAsync(ApplicationDbContext db, JsonElement root, string webRoot)
+    internal static async Task ImportAsync(ApplicationDbContext db, TournamentArchiveFile file, Stream images, string webRoot)
     {
         CheckTables(db);
-        if (root.ValueKind != JsonValueKind.Object || Text(root, "dinhDang") != Format)
+        if (file.DinhDang != Format)
             throw new InvalidDataException("Đây không phải tệp dữ liệu giải do phần mềm này xuất ra.");
-        if (!root.TryGetProperty("phienBan", out var v) || !v.TryGetInt32(out var version) || version < 1)
+        var version = file.PhienBan;
+        if (version < 1)
             throw new InvalidDataException("Tệp thiếu phiên bản.");
         if (version > Version)
             throw new InvalidDataException("Tệp do phiên bản phần mềm mới hơn tạo ra. Hãy cập nhật phần mềm.");
-        if (!root.TryGetProperty("xuatLuc", out var time) || time.ValueKind != JsonValueKind.String
-            || !time.TryGetDateTimeOffset(out var exportedAt)
-            || !root.TryGetProperty("duLieu", out var data) || data.ValueKind != JsonValueKind.Object)
+        if (file.XuatLuc is not DateTimeOffset exportedAt || file.DuLieu is not { } data)
             throw new InvalidDataException("Tệp thiếu dữ liệu giải.");
+
+        // Bản cũ chưa có soAnh và có thể đã bỏ sót ảnh. Vẫn cho phục hồi dữ liệu thi đấu từ bản đó.
+        if (file.SoAnh.HasValue)
+        {
+            var saved = (file.Anh ?? []).Keys.Select(name => "/uploads/" + name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, rows) in data)
+            {
+                if (rows == null || ImageField(name) is not string field) continue;
+                foreach (var row in rows)
+                    if (row.ValueKind == JsonValueKind.Object && row.TryGetProperty(field, out var value)
+                        && value.ValueKind == JsonValueKind.String)
+                        CheckImage(value.GetString(), saved);
+            }
+        }
 
         var written = new List<string>();
         try
@@ -170,32 +207,31 @@ internal static class TournamentArchive
             foreach (var table in Tables.Where(t => t.ClearFirst)) await table.ClearAsync(db);
             foreach (var table in Tables)
             {
-                if (!data.TryGetProperty(table.Name, out var rows) || rows.ValueKind != JsonValueKind.Array)
+                if (!data.TryGetValue(table.Name, out var rows) || rows == null)
                     throw new InvalidDataException($"Tệp thiếu phần \"{table.Name}\".");
                 var columns = Columns(db, table).ToArray();
                 // Ghi từng dòng để giữ thứ tự danh sách như giải gốc. Ghi theo lô thì EF tự sắp lại theo mã.
-                foreach (var row in rows.EnumerateArray())
+                foreach (var row in rows)
                 {
-                    db.Add(ReadRow(table, columns, row, exportedAt));
+                    var entity = ReadRow(table, columns, row, exportedAt);
+                    if (version < 2 && entity is CompetitionEvent old) EventNames.SplitOld(old);
+                    db.Add(entity);
                     await db.SaveChangesAsync();
                     db.ChangeTracker.Clear();
                 }
             }
-            if (root.TryGetProperty("anh", out var images) && images.ValueKind == JsonValueKind.Object)
-                await WriteImagesAsync(images, Path.GetFullPath(Path.Combine(webRoot, "uploads")), written);
+            if (file.Anh != null)
+                await WriteImagesAsync(file.Anh, images, Path.GetFullPath(Path.Combine(webRoot, "uploads")), written);
             await tx.CommitAsync();
         }
         catch
         {
             db.ChangeTracker.Clear();
-            foreach (var file in written)
-                try { File.Delete(file); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            foreach (var path in written)
+                try { File.Delete(path); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             throw;
         }
     }
-
-    private static string? Text(JsonElement item, string name) =>
-        item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static object ReadRow(Table table, (string Name, System.Reflection.PropertyInfo Info)[] columns,
         JsonElement row, DateTimeOffset exportedAt)
@@ -235,19 +271,27 @@ internal static class TournamentArchive
         return state.ToJsonString();
     }
 
-    private static async Task WriteImagesAsync(JsonElement images, string uploads, List<string> written)
+    private static async Task WriteImagesAsync(Dictionary<string, TournamentArchiveFile.ImageLocation> images,
+        Stream source, string uploads, List<string> written)
     {
-        foreach (var image in images.EnumerateObject())
+        foreach (var (name, image) in images)
         {
-            var path = Path.GetFullPath(Path.Combine(uploads, image.Name));
+            var path = Path.GetFullPath(Path.Combine(uploads, name));
             if (!path.StartsWith(uploads + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                || image.Name.Contains(':') || !ImageTypes.Contains(Path.GetExtension(path)))
+                || name.Contains(':') || !ImageTypes.Contains(Path.GetExtension(path)))
                 throw new InvalidDataException("Tệp chứa đường dẫn ảnh không hợp lệ.");
-            if (image.Value.ValueKind != JsonValueKind.String || !image.Value.TryGetBytesFromBase64(out var bytes))
-                throw new InvalidDataException($"Ảnh {image.Name} trong tệp bị hỏng.");
+            source.Position = image.Offset;
+            var bytes = new byte[image.Length];
+            await source.ReadExactlyAsync(bytes);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            if (!File.Exists(path)) written.Add(path);
-            await File.WriteAllBytesAsync(path, bytes);
+            if (File.Exists(path))
+            {
+                if (bytes.SequenceEqual(await File.ReadAllBytesAsync(path))) continue;
+                throw new InvalidDataException($"Ảnh {name} trùng tên với một tệp khác trên máy.");
+            }
+            await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true);
+            written.Add(path);
+            await output.WriteAsync(bytes);
         }
     }
 }

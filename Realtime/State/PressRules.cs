@@ -98,7 +98,19 @@ internal sealed class PressRules
 
     // Chỉ tuần tự hóa các lần sửa cấu hình. Luồng bấm đèn luôn đọc trực tiếp từ RAM.
     // Đọc lại các cột cần thiết trong giao dịch để tránh dùng entity cũ khi sửa đồng thời.
-    internal async Task<int> SaveAsync(ApplicationDbContext db, Guid? judgeId = null,
+    internal async Task SaveTournamentAsync(ApplicationDbContext db, CompetitionTransaction.Change tx, Tournament tournament)
+    {
+        await _edits.WaitAsync();
+        try
+        {
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            _current = _current with { Duration = TimeSpan.FromSeconds(tournament.CuaSoDongThuanGiay) };
+        }
+        finally { _edits.Release(); }
+    }
+
+    internal async Task<int> SaveAsync(ApplicationDbContext db, Guid judgeId,
         Func<Task<int>>? execute = null)
     {
         await _edits.WaitAsync();
@@ -121,22 +133,13 @@ internal sealed class PressRules
         finally { _edits.Release(); }
     }
 
-    private async Task<int> SaveCoreAsync(ApplicationDbContext db, Guid? judgeId,
+    private async Task<int> SaveCoreAsync(ApplicationDbContext db, Guid judgeId,
         Func<Task<int>>? execute, string? device)
     {
         await using var tx = await db.Database.BeginTransactionAsync();
         var changed = execute == null ? await db.SaveChangesAsync() : await execute();
-        var next = _current;
-        if (judgeId is Guid id)
-        {
-            var entity = await db.TrongTais.AsNoTracking().SingleOrDefaultAsync(j => j.Id == id);
-            next = UpdateJudge(next, id, entity, device);
-        }
-        else
-        {
-            var seconds = await Seconds(db).FirstOrDefaultAsync() ?? 1.5;
-            next = next with { Duration = TimeSpan.FromSeconds(seconds) };
-        }
+        var entity = await db.TrongTais.AsNoTracking().SingleOrDefaultAsync(j => j.Id == judgeId);
+        var next = UpdateJudge(_current, judgeId, entity, device);
         await tx.CommitAsync();
         var devicesChanged = next.Devices != _current.Devices;
         _current = next;

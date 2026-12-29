@@ -49,6 +49,11 @@ public sealed class MatchResultService(ApplicationDbContext db, LiveCourtStateSt
             return CommandResult<MatchDto>.Conflict("Trận đã đổi sân. Hãy kiểm tra lại trước khi chốt.");
         if (dto.NguoiThangId != match.AthleteRedId && dto.NguoiThangId != match.AthleteBlueId)
             return CommandResult<MatchDto>.Conflict("VĐV đã chọn không thuộc trận hiện tại.");
+        if (dto.CourtId is string court &&
+            MatchResultRules.ValidateFinish(match, dto, store.GetMatchState(court)) is string error)
+            return CommandResult<MatchDto>.Conflict(error);
+        if (dto.CourtId == null && (match.TrangThai != "cho_thi" || dto.MatchRunId != null || dto.ExpectedUpdatedAt != null))
+            return CommandResult<MatchDto>.Conflict("Chỉ được chốt nhanh trận đang chờ thi.");
 
         if (match.NextMatchId is Guid nextId)
         {

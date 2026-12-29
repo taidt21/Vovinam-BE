@@ -1,5 +1,8 @@
-﻿using System.Net;
+﻿using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace VovinamApi.Services;
 
@@ -7,6 +10,7 @@ public sealed class AthleteImageService
 {
     private const long MaxImageBytes = 5 * 1024 * 1024; // 5 MB
     private const int MaxRedirects = 3;
+    private const int MaxFailuresInARow = 3;
 
     private readonly HttpClient _httpClient;
     private readonly IWebHostEnvironment _env;
@@ -38,15 +42,32 @@ public sealed class AthleteImageService
         => !string.IsNullOrWhiteSpace(value)
            && value.StartsWith($"/uploads/{folder}/", StringComparison.OrdinalIgnoreCase);
 
+    // Tên tệp mở đầu bằng mã của địa chỉ nguồn, để lần nhập Excel sau biết ảnh trên web đã đổi hay chưa.
+    private static string SourceTag(string source) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)), 0, 8);
+
+    /// <summary>Ảnh đang lưu có đúng là ảnh ở địa chỉ này không, và tệp có còn không.</summary>
+    public bool IsCopyOf(string? localPath, string source, string folder) =>
+        IsManagedLocalPath(localPath, folder)
+        && (localPath == source || Path.GetFileName(localPath)!.StartsWith(SourceTag(source) + "-", StringComparison.Ordinal))
+        && File.Exists(Path.Combine(FolderPath(folder), Path.GetFileName(localPath)!));
+
+    private string FolderPath(string folder) => Path.Combine(
+        string.IsNullOrWhiteSpace(_env.WebRootPath) ? Path.Combine(_env.ContentRootPath, "wwwroot") : _env.WebRootPath,
+        "uploads", folder);
+
     /// <summary>
     /// Nhận URL ảnh từ WordPress, tải về wwwroot/uploads/{folder} và trả
     /// đường dẫn local dạng /uploads/{folder}/xxx.jpg. folder mặc định
     /// "athletes" — giữ nguyên hành vi cũ cho VĐV, chỗ gọi khác (cán bộ
     /// đoàn...) truyền rõ folder riêng để không lẫn ảnh giữa các loại.
     /// Nếu tải thất bại trả null để việc import vẫn tiếp tục.
+    /// failures đếm số lần lỗi liên tiếp của từng máy chủ ảnh trong một lần
+    /// nhập Excel. Mất mạng giữa chừng thì bỏ qua các ảnh còn lại, không chờ
+    /// hết giờ từng ảnh một.
     /// </summary>
     public async Task<string?> TryDownloadAsync(string? source, CancellationToken cancellationToken = default, string folder = "athletes",
-        ISet<string>? unavailableOrigins = null)
+        ConcurrentDictionary<string, int>? failures = null)
     {
         var raw = source?.Trim();
         if (string.IsNullOrWhiteSpace(raw)) return null;
@@ -62,11 +83,15 @@ public sealed class AthleteImageService
             return null;
         }
 
+        var origin = uri.GetLeftPart(UriPartial.Authority);
+        if (failures?.GetValueOrDefault(origin) >= MaxFailuresInARow) return null;
+
         string? createdFile = null;
 
         try
         {
-            using var response = await GetSafeResponseAsync(uri, cancellationToken, unavailableOrigins);
+            using var response = await GetSafeResponseAsync(uri, cancellationToken);
+            failures?.TryRemove(origin, out _);
             if (response is null) return null;
 
             if (!response.IsSuccessStatusCode)
@@ -115,14 +140,10 @@ public sealed class AthleteImageService
                 return null;
             }
 
-            var webRoot = string.IsNullOrWhiteSpace(_env.WebRootPath)
-                ? Path.Combine(_env.ContentRootPath, "wwwroot")
-                : _env.WebRootPath;
-
-            var folderPath = Path.Combine(webRoot, "uploads", folder);
+            var folderPath = FolderPath(folder);
             Directory.CreateDirectory(folderPath);
 
-            var fileName = $"{Guid.NewGuid():N}{extension}";
+            var fileName = $"{SourceTag(raw)}-{Guid.NewGuid():N}{extension}";
             var fullPath = Path.Combine(folderPath, fileName);
             createdFile = fullPath;
 
@@ -167,12 +188,14 @@ public sealed class AthleteImageService
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             if (createdFile is not null) TryDeletePhysicalFile(createdFile);
+            failures?.AddOrUpdate(origin, 1, (_, count) => count + 1);
             _logger.LogWarning("Timeout khi tải ảnh VĐV: {Url}", raw);
             return null;
         }
         catch (Exception ex)
         {
             if (createdFile is not null) TryDeletePhysicalFile(createdFile);
+            failures?.AddOrUpdate(origin, 1, (_, count) => count + 1);
             _logger.LogWarning(ex, "Không tải được ảnh VĐV: {Url}", raw);
             return null;
         }
@@ -184,14 +207,9 @@ public sealed class AthleteImageService
 
         try
         {
-            var webRoot = string.IsNullOrWhiteSpace(_env.WebRootPath)
-                ? Path.Combine(_env.ContentRootPath, "wwwroot")
-                : _env.WebRootPath;
-
             // Chỉ lấy filename để không cho path traversal từ dữ liệu DB.
             var fileName = Path.GetFileName(localPath!.Replace('\\', '/'));
-            var fullPath = Path.Combine(webRoot, "uploads", folder, fileName);
-            TryDeletePhysicalFile(fullPath);
+            TryDeletePhysicalFile(Path.Combine(FolderPath(folder), fileName));
         }
         catch (Exception ex)
         {
@@ -212,14 +230,12 @@ public sealed class AthleteImageService
         }
     }
 
-    private async Task<HttpResponseMessage?> GetSafeResponseAsync(Uri initialUri, CancellationToken cancellationToken, ISet<string>? unavailableOrigins)
+    private async Task<HttpResponseMessage?> GetSafeResponseAsync(Uri initialUri, CancellationToken cancellationToken)
     {
         var current = initialUri;
 
         for (var redirectCount = 0; redirectCount <= MaxRedirects; redirectCount++)
         {
-            var origin = current.GetLeftPart(UriPartial.Authority);
-            if (unavailableOrigins?.Contains(origin) == true) return null;
             if (!await IsSafePublicHttpUriAsync(current, cancellationToken))
             {
                 _logger.LogWarning("Chặn URL ảnh không an toàn/private: {Url}", current);
@@ -227,18 +243,7 @@ public sealed class AthleteImageService
             }
 
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
-            HttpResponseMessage response;
-            try
-            {
-                response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            }
-            catch (HttpRequestException ex) when (unavailableOrigins != null
-                && ex.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused })
-            {
-                unavailableOrigins.Add(origin);
-                _logger.LogWarning("Máy chủ ảnh {Origin} từ chối kết nối trong lần nhập Excel này.", origin);
-                return null;
-            }
+            var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 
             if ((int)response.StatusCode is >= 300 and <= 399 && response.Headers.Location is not null)
             {
@@ -270,16 +275,7 @@ public sealed class AthleteImageService
 
         if (_trustedLocalHosts.Contains(uri.Host)) return true;
 
-        IPAddress[] addresses;
-        try
-        {
-            addresses = await Dns.GetHostAddressesAsync(uri.DnsSafeHost, cancellationToken);
-        }
-        catch
-        {
-            return false;
-        }
-
+        var addresses = await Dns.GetHostAddressesAsync(uri.DnsSafeHost, cancellationToken);
         return addresses.Length > 0 && addresses.All(IsPublicAddress);
     }
 

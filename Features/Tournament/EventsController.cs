@@ -43,19 +43,9 @@ public class EventsController : ControllerBase
     public async Task<ActionResult<EventDto>> Create(EventUpsertDto dto)
     {
         if (InvalidField(dto) is string error) return BadRequest(error);
-        if (await NameTakenAsync(dto, null))
-            return Conflict($"Đã có nội dung tên \"{dto.Ten}\" ở Nhóm tuổi {dto.NhomTuoi} rồi.");
-        var ev = new CompetitionEvent
-        {
-            Id = Guid.NewGuid(),
-            Ten = dto.Ten.Trim(),
-            Loai = ParseLoai(dto.Loai),
-            GioiTinh = ParseGioiTinh(dto.GioiTinh),
-            HinhThucThi = ParseHinhThucThi(dto.HinhThucThi),
-            NhomTuoi = dto.NhomTuoi,
-            HangCan = dto.HangCan,
-            ThoiGianBaiGiay = dto.ThoiGianBaiGiay,
-        };
+        var ev = FromDto(Guid.NewGuid(), dto);
+        if (EventRules.Check(ev) is { Count: > 0 } errors) return BadRequest(string.Join(" ", errors));
+        if (await NameTakenAsync(ev)) return Conflict(TakenMessage(ev));
         _db.Events.Add(ev);
         await _db.SaveChangesAsync();
         await _hub.Clients.All.SendAsync("EventsChanged");
@@ -66,22 +56,17 @@ public class EventsController : ControllerBase
     public async Task<IActionResult> Update(Guid id, EventUpsertDto dto)
     {
         if (InvalidField(dto) is string error) return BadRequest(error);
+        var changed = FromDto(id, dto);
+        if (EventRules.Check(changed) is { Count: > 0 } errors) return BadRequest(string.Join(" ", errors));
         // Cùng khóa ghi với bốc thăm, để không sửa được nội dung ngay lúc đang bốc thăm.
         await using var tx = await _db.BeginCompetitionChangeAsync();
         var ev = await _db.Events.FindAsync(id);
         if (ev is null) return NotFound();
         if (await _db.DrawnErrorAsync([id], "Không thể sửa nội dung") is string drawn) return Conflict(drawn);
 
-        if (await NameTakenAsync(dto, id))
-            return Conflict($"Đã có nội dung tên \"{dto.Ten}\" ở Nhóm tuổi {dto.NhomTuoi} rồi.");
+        if (await NameTakenAsync(changed)) return Conflict(TakenMessage(changed));
 
-        ev.Ten = dto.Ten.Trim();
-        ev.Loai = ParseLoai(dto.Loai);
-        ev.GioiTinh = ParseGioiTinh(dto.GioiTinh);
-        ev.HinhThucThi = ParseHinhThucThi(dto.HinhThucThi);
-        ev.NhomTuoi = dto.NhomTuoi;
-        ev.HangCan = dto.HangCan;
-        ev.ThoiGianBaiGiay = dto.ThoiGianBaiGiay;
+        _db.Entry(ev).CurrentValues.SetValues(changed);
         await _db.SaveChangesAsync();
         await tx.CommitAsync();
         await _hub.Clients.All.SendAsync("EventsChanged");
@@ -95,17 +80,9 @@ public class EventsController : ControllerBase
         var ev = await _db.Events.FindAsync(id);
         if (ev is null) return NotFound();
 
-        var coDiem = await _db.QuyenJudgeScores.AnyAsync(s => s.EventId == id)
-            || await _db.QuyenLuotHoanThanhs.AnyAsync(l => l.EventId == id)
-            || await _db.QuyenResults.AnyAsync(r => r.EventId == id);
-        if (coDiem)
-            return Conflict($"Không thể xóa \"{ev.Ten}\" — đã có điểm/kết quả quyền liên quan tới nội dung này.");
-
-        var used = await _db.Matches.CountAsync(m => m.EventId == id && (m.TrangThai != "cho_thi"
-            || m.NguoiThangId != null || _db.MatchLiveSnapshots.Any(x => x.Id == m.Id)
-            || _db.MatchLogEntries.Any(x => x.MatchId == m.Id)));
-        if (used > 0)
-            return Conflict($"Nội dung có {used} trận đang thi hoặc đã có lịch sử. Không thể xóa.");
+        if ((await _db.StartedEventsAsync()).Contains(id)
+            || await _db.Matches.AnyAsync(m => m.EventId == id && _db.MatchLiveSnapshots.Any(x => x.Id == m.Id)))
+            return Conflict($"Không thể xóa \"{EventNames.Full(ev)}\" vì còn lượt trên sân hoặc đã có dữ liệu thi đấu.");
         // Thứ tự thi không có khóa ngoại tới nội dung, phải tự dọn để không còn dòng mồ côi.
         await _db.PerformanceOrders.Where(o => o.EventId == id).ExecuteDeleteAsync();
         _db.Events.Remove(ev);
@@ -116,32 +93,57 @@ public class EventsController : ControllerBase
         return NoContent();
     }
 
-    // So trong C# theo đúng quy tắc của nhập Excel.
-    private async Task<bool> NameTakenAsync(EventUpsertDto dto, Guid? except)
+    // So trong C# theo đúng quy tắc của nhập Excel. Tên đầy đủ gồm cả giới tính, hình thức thi và hạng cân.
+    private async Task<bool> NameTakenAsync(CompetitionEvent ev)
     {
-        var key = RegistrationWorkbook.Identity(dto.Ten);
-        var names = await _db.Events.Where(e => e.Id != except && e.NhomTuoi == dto.NhomTuoi)
-            .Select(e => e.Ten).ToListAsync();
-        return names.Any(other => RegistrationWorkbook.Identity(other) == key);
+        var key = RegistrationWorkbook.EventKey(EventNames.Full(ev));
+        var sameAge = await _db.Events.AsNoTracking().Where(e => e.Id != ev.Id && e.NhomTuoi == ev.NhomTuoi).ToListAsync();
+        return sameAge.Any(other => RegistrationWorkbook.EventKey(EventNames.Full(other)) == key);
     }
+
+    private static string TakenMessage(CompetitionEvent ev) =>
+        $"{EventRules.AgeText(ev.NhomTuoi)} đã có nội dung \"{EventNames.Full(ev)}\" rồi.";
 
     private static string? InvalidField(EventUpsertDto dto)
     {
         if (dto.Loai is not ("quyen" or "doi_khang")) return "Loại nội dung không hợp lệ.";
         if (dto.GioiTinh is not ("nam" or "nu" or "hon_hop")) return "Giới tính của nội dung không hợp lệ.";
+        if (dto.KieuHangCan is not ("dung" or "duoi" or "tren")) return "Kiểu hạng cân không hợp lệ.";
         return dto.HinhThucThi is "ca_nhan" or "doi" ? null : "Hình thức thi không hợp lệ.";
     }
+
+    private static CompetitionEvent FromDto(Guid id, EventUpsertDto dto) => new()
+    {
+        Id = id,
+        Ten = dto.Ten ?? "",
+        Loai = ParseLoai(dto.Loai),
+        GioiTinh = ParseGioiTinh(dto.GioiTinh),
+        HinhThucThi = ParseHinhThucThi(dto.HinhThucThi),
+        NhomTuoi = dto.NhomTuoi,
+        KieuHangCan = ParseKieuHangCan(dto.KieuHangCan),
+        HangCan = dto.HangCan,
+        CanTu = dto.CanTu,
+        ThoiGianBaiGiay = dto.ThoiGianBaiGiay,
+        SoNguoiToiThieu = dto.SoNguoiToiThieu,
+        SoNguoiToiDa = dto.SoNguoiToiDa,
+    };
 
     private static EventDto ToDto(CompetitionEvent e) => new()
     {
         Id = e.Id,
         Ten = e.Ten,
+        TenDayDu = EventNames.Full(e),
+        TenNgan = EventNames.Short(e),
         Loai = LoaiToString(e.Loai),
         GioiTinh = GioiTinhToString(e.GioiTinh),
         HinhThucThi = HinhThucThiToString(e.HinhThucThi),
         NhomTuoi = e.NhomTuoi,
+        KieuHangCan = KieuHangCanToString(e.KieuHangCan),
         HangCan = e.HangCan,
+        CanTu = e.CanTu,
         ThoiGianBaiGiay = e.ThoiGianBaiGiay,
+        SoNguoiToiThieu = e.SoNguoiToiThieu,
+        SoNguoiToiDa = e.SoNguoiToiDa,
     };
 
     private static LoaiNoiDung ParseLoai(string s) => s switch
@@ -186,5 +188,21 @@ public class EventsController : ControllerBase
         HinhThucThi.CaNhan => "ca_nhan",
         HinhThucThi.Doi => "doi",
         _ => throw new ArgumentException($"HinhThucThi không hợp lệ: {h}"),
+    };
+
+    private static KieuHangCan ParseKieuHangCan(string s) => s switch
+    {
+        "dung" => KieuHangCan.Dung,
+        "duoi" => KieuHangCan.Duoi,
+        "tren" => KieuHangCan.Tren,
+        _ => throw new ArgumentException($"Giá trị 'kieuHangCan' không hợp lệ: {s}"),
+    };
+
+    private static string KieuHangCanToString(KieuHangCan k) => k switch
+    {
+        KieuHangCan.Dung => "dung",
+        KieuHangCan.Duoi => "duoi",
+        KieuHangCan.Tren => "tren",
+        _ => throw new ArgumentException($"KieuHangCan không hợp lệ: {k}"),
     };
 }

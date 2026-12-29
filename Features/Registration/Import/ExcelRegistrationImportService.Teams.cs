@@ -7,145 +7,122 @@ namespace VovinamApi.Services;
 
 public partial class ExcelRegistrationImportService
 {
-    private async Task<TeamImportResult> ImportTeams(IXLWorksheet ws, bool fromAthletes)
+    // Trả về mã đơn vị tra theo tên, và theo cột "Mã đơn vị" nếu tệp có.
+    private async Task<Dictionary<string, Guid>> ImportTeams(IXLWorksheet ws, bool fromAthletes)
     {
         var headers = HeaderMap.Create(ws);
         var nameColumn = headers.Require("Tên đơn vị", "Đơn vị", "Đoàn");
         var codeColumn = headers.Find("Mã đơn vị");
-        var logoColumn = fromAthletes ? null : headers.Find("Link logo", "Logo");
+        var logoColumn = fromAthletes ? null : headers.Find(LogoColumns);
 
-        var existingTeams = await _db.Teams.ToListAsync();
-        var result = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
-        var created = 0;
-        var images = 0;
-
+        var ids = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
         void Index(string key, Guid id)
         {
-            if (result.TryGetValue(key, out var other) && id != other)
+            if (ids.TryGetValue(key, out var other) && id != other)
                 throw new InvalidDataException($"Tên hoặc mã đơn vị bị trùng: {key}. Hãy kiểm tra lại danh sách.");
-            result[key] = id;
+            ids[key] = id;
         }
-        foreach (var team in existingTeams) Index(Identity(team.Ten), team.Id);
 
+        var teams = new Dictionary<string, Team>();
+        foreach (var team in await _db.Teams.ToListAsync())
+        {
+            Index(Identity(team.Ten), team.Id);
+            teams[Identity(team.Ten)] = team;
+        }
+
+        var inFile = new HashSet<Guid>();
         foreach (var row in ws.RowsUsed().Skip(1))
         {
             var name = CellText(row, nameColumn);
-            if (string.IsNullOrWhiteSpace(name)) continue;
+            if (name.Length == 0) continue;
 
             var key = Identity(name);
-            var team = existingTeams.FirstOrDefault(x => Identity(x.Ten) == key);
+            var created = !teams.TryGetValue(key, out var team);
             if (team is null)
             {
-                team = new Team { Id = Guid.NewGuid(), Ten = name };
+                teams[key] = team = new Team { Id = Guid.NewGuid(), Ten = name };
                 _db.Teams.Add(team);
-                existingTeams.Add(team);
-                created++;
+                _result.DonViMoi++;
             }
+            if (inFile.Add(team.Id)) _result.DonVi++;
+            else if (!fromAthletes)
+                _result.DonViTrung.Add($"{name} (dòng {row.RowNumber()})");
 
-            if (logoColumn is int logoIndex)
+            if (created || _updateExisting || string.IsNullOrEmpty(team.LogoUrl))
             {
-                var logoUrl = CellText(row, logoIndex);
-                if (!string.IsNullOrWhiteSpace(logoUrl))
-                {
-                    var downloaded = UseImage("teams", row.RowNumber());
-                    if (!string.IsNullOrWhiteSpace(downloaded))
-                    {
-                        var oldLogo = team.LogoUrl;
-                        team.LogoUrl = downloaded;
-                        images++;
-                        if (oldLogo != null && oldLogo != downloaded) _previousLogos.Add(oldLogo);
-                    }
-                    else
-                    {
-                        _imageWarnings.Add($"Sheet {ws.Name}, dòng {row.RowNumber()}: không tải được logo của đơn vị \"{name}\".");
-                    }
-                }
+                var (changed, logo) = UseImage("teams", row, logoColumn, $"logo của đơn vị \"{name}\"", team.LogoUrl);
+                if (changed) _result.LogoDonVi++;
+                if (logo != null) team.LogoUrl = logo;
             }
+            else if (HasNewImage("teams", row, logoColumn, team.LogoUrl)) _result.CoTheCapNhat++;
 
             Index(key, team.Id);
-
-            if (codeColumn is int codeIndex)
-            {
-                var code = Identity(CellText(row, codeIndex));
-                if (!string.IsNullOrWhiteSpace(code)) Index(code, team.Id);
-            }
+            if (codeColumn is int codeIndex && Identity(CellText(row, codeIndex)) is { Length: > 0 } code)
+                Index(code, team.Id);
         }
-
-        _usedFiles.RemoveWhere(file => file.Folder == "teams");
-        foreach (var team in existingTeams)
-            if (team.LogoUrl != null) _usedFiles.Add(("teams", team.LogoUrl));
-        return new TeamImportResult(result, created, images);
+        if (!fromAthletes)
+            _result.DonViNgoaiTep.AddRange(teams.Values.Where(t => !inFile.Contains(t.Id)).Select(t => t.Ten)
+                .Order(StringComparer.CurrentCultureIgnoreCase));
+        return ids;
     }
 
-    private async Task<ImportCount> ImportStaff(
-        IXLWorksheet? ws,
-        TeamImportResult teams)
+    private async Task ImportStaff(IXLWorksheet? ws, Dictionary<string, Guid> teams)
     {
-        if (ws is null) return new ImportCount(0, 0, 0, 0);
+        if (ws is null) return;
 
         var headers = HeaderMap.Create(ws);
         var teamColumn = headers.Require("Tên đơn vị", "Đơn vị", "Mã đơn vị");
         var nameColumn = headers.Require("Họ tên", "Họ và tên", "Tên");
         var roleColumn = headers.Require("Mã vai trò", "Vai trò");
-        var imageColumn = headers.Find("Link ảnh", "Ảnh", "Ảnh đại diện", "URL ảnh");
+        var imageColumn = headers.Find(PhotoColumns);
 
-        var existing = (await _db.CanBoDoans
-                .AsNoTracking()
-                .Select(x => new { x.TeamId, x.HoTen, x.VaiTro })
-                .ToListAsync())
-            .Select(x => StaffKey(x.TeamId, x.HoTen, x.VaiTro))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        var imported = 0;
-        var skipped = 0;
-        var images = 0;
+        var known = new Dictionary<string, CanBoDoan>(StringComparer.OrdinalIgnoreCase);
+        foreach (var staff in await _db.CanBoDoans.ToListAsync())
+            known.TryAdd(StaffKey(staff.TeamId, staff.HoTen, staff.VaiTro), staff);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var row in ws.RowsUsed().Skip(1))
         {
-            var rowNumber = row.RowNumber();
-            var team = FindTeam(CellText(row, teamColumn), teams.TeamIds);
+            var line = $"Sheet {ws.Name}, dòng {row.RowNumber()}";
+            var teamName = CellText(row, teamColumn);
             var name = CellText(row, nameColumn);
-            var role = NormalizeRole(CellText(row, roleColumn));
+            var roleName = CellText(row, roleColumn);
+            if (teamName + name + roleName == "") continue;
 
-            if (team is null || string.IsNullOrWhiteSpace(name))
+            if (FindTeam(teamName, teams) is not Guid team || name.Length == 0)
             {
-                skipped++;
-                Warn($"Sheet {ws.Name}, dòng {rowNumber}: thiếu đơn vị hoặc họ tên cán bộ.");
+                Warn(name.Length == 0 ? $"{line}: thiếu họ tên cán bộ."
+                    : $"{line}: không tìm thấy đơn vị \"{teamName}\" của cán bộ {name}.");
+                continue;
+            }
+            if (NormalizeRole(roleName) is not string role)
+            {
+                Warn($"{line}: vai trò \"{roleName}\" của {name} không hợp lệ, chỉ nhận Trưởng đoàn hoặc HLV.");
+                continue;
+            }
+            var key = StaffKey(team, name, role);
+            if (!seen.Add(key))
+            {
+                Warn($"{line}: cán bộ {name} bị ghi hai lần trong tệp.");
                 continue;
             }
 
-            if (role is null)
+            if (known.TryGetValue(key, out var staff) && !_updateExisting && !string.IsNullOrEmpty(staff.AnhDaiDien))
             {
-                skipped++;
-                Warn($"Sheet {ws.Name}, dòng {rowNumber}: vai trò không hợp lệ.");
+                if (HasNewImage("can-bo-doan", row, imageColumn, staff.AnhDaiDien)) _result.CoTheCapNhat++;
                 continue;
             }
 
-            var key = StaffKey(team.Value, name, role);
-            if (!existing.Add(key))
+            var (changed, image) = UseImage("can-bo-doan", row, imageColumn, $"ảnh cán bộ {name}", staff?.AnhDaiDien);
+            if (changed) _result.AnhCanBo++;
+            if (staff is null)
             {
-                skipped++;
-                Warn($"Sheet {ws.Name}, dòng {rowNumber}: cán bộ \"{name}\" đã tồn tại, bỏ qua.");
-                continue;
+                staff = new CanBoDoan { Id = Guid.NewGuid(), TeamId = team, HoTen = name, VaiTro = role };
+                _db.CanBoDoans.Add(staff);
+                _result.CanBo++;
             }
-
-            var imageUrl = imageColumn is int imageIndex ? CellText(row, imageIndex) : "";
-            var downloadedImage = UseImage("can-bo-doan", rowNumber);
-            if (!string.IsNullOrWhiteSpace(downloadedImage)) images++;
-            else if (!string.IsNullOrWhiteSpace(imageUrl))
-                _imageWarnings.Add($"Sheet {ws.Name}, dòng {rowNumber}: không tải được ảnh cán bộ \"{name}\".");
-
-            _db.CanBoDoans.Add(new CanBoDoan
-            {
-                Id = Guid.NewGuid(),
-                TeamId = team.Value,
-                HoTen = name,
-                VaiTro = role,
-                AnhDaiDien = downloadedImage
-            });
-            imported++;
+            else if (changed) _result.CanBoCapNhat++;
+            if (image != null) staff.AnhDaiDien = image;
         }
-
-        return new ImportCount(imported, 0, skipped, images);
     }
 }

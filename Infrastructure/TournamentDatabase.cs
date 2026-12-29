@@ -1,9 +1,11 @@
+using System.Data.Common;
 using System.Runtime.InteropServices;
 using FirebirdSql.Data.FirebirdClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using VovinamApi.Data;
+using VovinamApi.Models;
 using VovinamApi.Services;
 
 namespace VovinamApi.Infrastructure;
@@ -89,11 +91,62 @@ internal static class TournamentDatabase
         new(new DbContextOptionsBuilder<ApplicationDbContext>().UseFirebird(Connection(file, false)).Options);
 
     // Mỗi phần tử nâng dữ liệu Firebird đang có lên một phiên bản. Chỉ thêm vào cuối, không sửa phần tử cũ.
-    // Cột mới chưa đọc ghi được trong cùng phần tử vừa tạo nó,
-    // cần điền dữ liệu thì tách thành phần tử kế tiếp. Ví dụ:
-    //   ["ALTER TABLE \"Teams\" ADD \"GhiChu\" VARCHAR(200)"],
-    private static readonly string[][] Upgrades = [];
+    // Cột mới chưa đọc ghi được trong cùng phần tử vừa tạo nó, cần điền dữ liệu thì tách thành phần tử kế tiếp.
+    // Phần tử viết bằng C# cũng chỉ dùng câu SQL, vì mô hình EF có thể đã có thêm cột của các phiên bản sau.
+    private static readonly Action<DbConnection, DbTransaction>[] Upgrades =
+    [
+        Sql("ALTER TABLE \"Events\" ADD \"KieuHangCan\" INTEGER DEFAULT 0 NOT NULL",
+            "ALTER TABLE \"Events\" ADD \"CanTu\" INTEGER",
+            "ALTER TABLE \"Events\" ADD \"SoNguoiToiThieu\" INTEGER",
+            "ALTER TABLE \"Events\" ADD \"SoNguoiToiDa\" INTEGER"),
+        SplitEventNames,
+    ];
     private static int CurrentSchema => 1 + Upgrades.Length;
+
+    private static Action<DbConnection, DbTransaction> Sql(params string[] statements) => (connection, tx) =>
+    {
+        foreach (var statement in statements) Execute(connection, tx, statement);
+    };
+
+    private static void Execute(DbConnection connection, DbTransaction tx, string sql, params (string, object?)[] values)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        foreach (var (name, value) in values)
+        {
+            var parameter = cmd.CreateParameter();
+            parameter.ParameterName = name;
+            parameter.Value = value ?? DBNull.Value;
+            cmd.Parameters.Add(parameter);
+        }
+        cmd.ExecuteNonQuery();
+    }
+
+    // Tên nội dung cũ gộp cả giới tính, hình thức thi và hạng cân. Tách thành cột riêng.
+    private static void SplitEventNames(DbConnection connection, DbTransaction tx)
+    {
+        var events = new List<CompetitionEvent>();
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = "SELECT \"Id\", \"Ten\", \"Loai\", \"HangCan\" FROM \"Events\"";
+            using var row = cmd.ExecuteReader();
+            while (row.Read())
+                events.Add(new CompetitionEvent
+                {
+                    Id = row.GetGuid(0), Ten = row.GetString(1), Loai = (LoaiNoiDung)row.GetInt32(2),
+                    HangCan = row.IsDBNull(3) ? null : row.GetInt32(3)
+                });
+        }
+        foreach (var e in events)
+        {
+            EventNames.SplitOld(e);
+            Execute(connection, tx, """
+                UPDATE "Events" SET "Ten" = @ten, "KieuHangCan" = @kieu, "HangCan" = @can, "CanTu" = @tu WHERE "Id" = @id
+                """, ("@ten", e.Ten), ("@kieu", (int)e.KieuHangCan), ("@can", e.HangCan), ("@tu", e.CanTu), ("@id", e.Id));
+        }
+    }
 
     internal static int Validate(ApplicationDbContext db)
     {
@@ -132,13 +185,8 @@ internal static class TournamentDatabase
             for (; version < CurrentSchema; version++)
             {
                 using var tx = connection.BeginTransaction();
-                foreach (var sql in Upgrades[version - 1].Append($"UPDATE VOVINAM_SCHEMA SET VERSION_NO = {version + 1}"))
-                {
-                    using var cmd = connection.CreateCommand();
-                    cmd.Transaction = tx;
-                    cmd.CommandText = sql;
-                    cmd.ExecuteNonQuery();
-                }
+                Upgrades[version - 1](connection, tx);
+                Execute(connection, tx, $"UPDATE VOVINAM_SCHEMA SET VERSION_NO = {version + 1}");
                 tx.Commit();
             }
         }

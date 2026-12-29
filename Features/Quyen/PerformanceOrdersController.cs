@@ -44,6 +44,9 @@ public class PerformanceOrdersController : ControllerBase
             return BadRequest("Thứ tự hoặc đối tượng thi không hợp lệ.");
 
         if ((await _db.StartedEventsAsync()).Contains(eventId)) return Conflict(EventProgress.StartedMessage);
+        var entrants = orders.Select(o => (team ? o.TeamId : o.AthleteId)!.Value);
+        if (orders.Count > 0 && await _db.DrawRosterErrorAsync(eventId, team, entrants) is string rosterError)
+            return Conflict(rosterError);
 
         var old = await _db.PerformanceOrders.Where(o => o.EventId == eventId).ToListAsync();
         if (!confirmReset && old.Count != 0)

@@ -7,6 +7,15 @@ namespace VovinamApi.Services;
 
 internal static class RegistrationWorkbook
 {
+    internal static XLWorkbook OpenWorkbook(Stream stream)
+    {
+        try { return new XLWorkbook(stream); }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException("Không đọc được file. Hãy chọn đúng file Excel đuôi .xlsx.", ex);
+        }
+    }
+
     internal static IXLWorksheet? GetSheet(XLWorkbook wb, params string[] names)
     {
         var normalizedNames = names.Select(x => Normalize(x)).ToHashSet();
@@ -67,6 +76,9 @@ internal static class RegistrationWorkbook
         => $"{teamId:N}|{Identity(name)}|{NormalizeRole(role) ?? Normalize(role)}";
 
     internal static string Clean(string? value) => (value ?? "").Trim();
+
+    // Chỉ còn chữ không dấu và số, để so tên cột và các lựa chọn cố định.
+    internal static string Plain(string value) => Normalize(value);
 
     private static string Normalize(string? value, bool eventName = false)
     {

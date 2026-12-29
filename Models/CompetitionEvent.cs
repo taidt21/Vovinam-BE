@@ -19,17 +19,35 @@ public enum GioiTinhNoiDung
     HonHop,
 }
 
+public enum KieuHangCan
+{
+    Dung,
+    Duoi,
+    Tren,
+}
+
+// Mỗi thông tin một cột, không lặp lại trong tên. Tên để hiển thị do EventNames ghép từ các cột.
 public class CompetitionEvent
 {
     public Guid Id { get; set; }
+
+    // Chỉ tên bài quyền, VD "Long hổ quyền". Đối kháng để trống vì đã xác định bằng giới tính và hạng cân.
     public string Ten { get; set; } = string.Empty;
     public LoaiNoiDung Loai { get; set; }
-    public GioiTinhNoiDung GioiTinh { get; set; }
+    public GioiTinhNoiDung GioiTinh { get; set; } // hỗn hợp chỉ có ở quyền đồng đội
     public HinhThucThi HinhThucThi { get; set; } = HinhThucThi.CaNhan;
-    public int NhomTuoi { get; set; }
+    public int NhomTuoi { get; set; } // 0 là hỗn hợp, chỉ có ở quyền đồng đội
 
-    public int? HangCan { get; set; } // chỉ đối kháng
-    public int? ThoiGianBaiGiay { get; set; } // chỉ quyền
+    // Chỉ đối kháng. CanTu là mức cân thấp nhất của hạng "dưới", VD "dưới 42kg (trên 39kg)".
+    public KieuHangCan KieuHangCan { get; set; }
+    public int? HangCan { get; set; }
+    public int? CanTu { get; set; }
+
+    public int? ThoiGianBaiGiay { get; set; } // chỉ quyền, trống là không giới hạn
+
+    // Chỉ quyền đồng đội, trống là chưa đặt.
+    public int? SoNguoiToiThieu { get; set; }
+    public int? SoNguoiToiDa { get; set; }
 
     public ICollection<Registration> Registrations { get; set; } = new List<Registration>();
 }

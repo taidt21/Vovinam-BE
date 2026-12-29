@@ -18,7 +18,7 @@ flowchart LR
 Quy trình một giải:
 
 1. **Thiết lập:** nhập thông tin giải, số sân, luật thi, nội dung thi và tài khoản Bàn thư ký.
-2. **Đăng ký:** nhập đoàn, vận động viên và cán bộ đoàn bằng tay hoặc từ Excel. Cổng đăng ký WordPress là hệ thống riêng, dữ liệu chuyển sang qua tệp Excel.
+2. **Đăng ký:** nhập đoàn, vận động viên và cán bộ đoàn bằng tay hoặc từ Excel. Cổng đăng ký WordPress là hệ thống riêng, xuất ra một tệp Excel có đủ nội dung thi, đoàn, vận động viên và cán bộ đoàn. Nhập tệp này khi máy chủ còn Internet để tải được ảnh.
 3. **Bốc thăm:** tạo sơ đồ đối kháng và thứ tự thi quyền.
 4. **Thi đấu:** Bàn thư ký điều hành sân, giám định chấm bằng điện thoại, khán giả xem trên màn hình công khai.
 5. **Kết quả:** xếp hạng, tổng sắp huy chương, xuất Word và PDF.

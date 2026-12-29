@@ -26,6 +26,10 @@ public partial class MatchesController
         if (!await _db.Events.AnyAsync(e => e.Id == eventId && e.Loai == LoaiNoiDung.DoiKhang))
             return BadRequest("Không tìm thấy nội dung đối kháng.");
         if ((await _db.StartedEventsAsync()).Contains(eventId)) return Conflict(EventProgress.StartedMessage);
+        // Danh sách rỗng là lệnh reset. Khi bốc thăm mỗi VĐV phải xuất hiện đúng một lần.
+        var entrants = matches.SelectMany(m => new[] { m.AthleteRedId, m.AthleteBlueId }).OfType<Guid>();
+        if (matches.Count > 0 && await _db.DrawRosterErrorAsync(eventId, false, entrants) is string rosterError)
+            return Conflict(rosterError);
         var old = await _db.Matches.Where(m => m.EventId == eventId).ToListAsync();
         _db.Matches.RemoveRange(old);
 

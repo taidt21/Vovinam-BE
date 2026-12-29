@@ -146,7 +146,8 @@ public partial class MatchHub
     {
         if ((string?)state["trangThai"] == "dang_thi")
             return _store.ComputeRemainingSeconds(courtId) is > 0 ? null : ExpiredPress;
-        return _store.CanSupplement(courtId, color, sessionId, judgeId, receivedAt) ? null : InactiveSession;
+        return (long?)state[OpenScore]?[color] >= receivedAt.ToUnixTimeMilliseconds()
+            && _store.CanSupplement(courtId, color, sessionId, judgeId, receivedAt) ? null : InactiveSession;
     }
 
     private JsonObject? CurrentPressState(string courtId, Guid matchId, int round, string sessionId)
@@ -223,7 +224,8 @@ public partial class MatchHub
                     [color] = (startedAt + duration).ToUnixTimeMilliseconds(),
                 };
             }
-            updated["capNhatLuc"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            updated["capNhatLuc"] = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                (long?)state["capNhatLuc"] + 1 ?? 0);
             scoreLog = new LiveCourtStateStore.LogEntry
             {
                 Luc = DateTimeOffset.UtcNow,

@@ -29,7 +29,12 @@ public class TournamentController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<TournamentDto>> Get()
     {
-        var t = await GetOrCreateSingleton();
+        var t = await _db.Tournaments.OrderBy(t => t.Id).FirstOrDefaultAsync();
+        if (t != null) return Ok(ToDto(t));
+        await using var tx = await _db.BeginCompetitionChangeAsync();
+        t = await FindOrAddTournament();
+        await _db.SaveChangesAsync();
+        await tx.CommitAsync();
         return Ok(ToDto(t));
     }
     [Authorize(Roles = "Admin")]
@@ -37,7 +42,17 @@ public class TournamentController : ControllerBase
     public async Task<ActionResult<TournamentDto>> Update(TournamentUpsertDto dto,
         [FromServices] LiveCourtStateStore courts)
     {
-        var t = await GetOrCreateSingleton();
+        await using var tx = await _db.BeginCompetitionChangeAsync();
+        var t = await FindOrAddTournament();
+        if (dto.SoSan < t.SoSan)
+        {
+            var busy = await _db.Matches.Where(m => m.CourtId != null && m.TrangThai == "dang_thi")
+                .Select(m => m.CourtId!).Union(_db.QuyenLiveSnapshots.Select(q => q.CourtId)).ToListAsync();
+            var removed = Enumerable.Range(dto.SoSan + 1, t.SoSan - dto.SoSan)
+                .Where(n => busy.Contains($"c{n}")).ToList();
+            if (removed.Count > 0)
+                return Conflict($"Không thể giảm số sân. Hãy hoàn tất hoặc trả lượt đang mở ở sân {string.Join(", ", removed)} trước.");
+        }
         t.Ten = dto.Ten;
         t.SoSan = dto.SoSan;
         t.ChoPhepHiepPhu = dto.ChoPhepHiepPhu;
@@ -47,7 +62,7 @@ public class TournamentController : ControllerBase
         t.ChoPhepDongHangBaQuyen = dto.ChoPhepDongHangBaQuyen;
         t.CuaSoDongThuanGiay = dto.CuaSoDongThuanGiay;
         t.TieuDeThe = dto.TieuDeThe;
-        await courts.Rules.SaveAsync(_db);
+        await courts.Rules.SaveTournamentAsync(_db, tx, t);
         // Trang Bàn thư ký chỉ tải Tournament đúng 1 lần lúc mở — nếu tab
         // đó đã mở sẵn từ trước lúc BTC đổi cài đặt (VD tích "cho phép
         // hiệp phụ"), báo ngay để nó tự tải lại, khỏi phải nhớ F5 tay.
@@ -69,22 +84,14 @@ public class TournamentController : ControllerBase
         TieuDeThe = t.TieuDeThe,
     };
 
-    private async Task<Tournament> GetOrCreateSingleton()
+    // Đọc lại sau khi đã lấy khóa ghi, tránh tạo hai giải ở lần truy cập đầu tiên.
+    private async Task<Tournament> FindOrAddTournament()
     {
-        var tournaments = _db.Tournaments.OrderBy(t => t.Id);
-        var existing = await tournaments.FirstOrDefaultAsync();
-        if (existing != null) return existing;
-
-        // Chỉ một lệnh được tạo giải tại một thời điểm. Kiểm tra lại sau khóa
-        // vì một yêu cầu khác có thể vừa tạo giải trong khi ta chờ.
-        await using var transaction = await _db.BeginCompetitionChangeAsync();
-        existing = await tournaments.FirstOrDefaultAsync();
+        var existing = await _db.Tournaments.OrderBy(t => t.Id).FirstOrDefaultAsync();
         if (existing != null) return existing;
 
         var created = new Tournament { Id = Guid.NewGuid(), Ten = "", SoSan = 1 };
         _db.Tournaments.Add(created);
-        await _db.SaveChangesAsync();
-        await transaction.CommitAsync();
         return created;
     }
 }

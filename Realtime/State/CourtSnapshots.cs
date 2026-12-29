@@ -36,8 +36,10 @@ internal static class CourtSnapshots
     internal static async Task CommitMatchAsync(ApplicationDbContext db, LiveCourtStateStore store,
         string courtId, JsonObject next, LiveCourtStateStore.LogEntry? log = null)
     {
-        MatchHub.SetPressSession(next, store.GetMatchState(courtId));
-        next["capNhatLuc"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var previous = store.GetMatchState(courtId);
+        MatchHub.SetPressSession(next, previous);
+        next["capNhatLuc"] = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            (long?)previous?["capNhatLuc"] + 1 ?? 0);
         if (log != null)
             db.MatchLogEntries.Add(new MatchLogEntryRecord
             {

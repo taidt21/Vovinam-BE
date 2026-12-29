@@ -7,9 +7,7 @@ namespace VovinamApi.Services;
 
 public partial class ExcelRegistrationImportService
 {
-    private async Task<ImportCount> ImportAthletes(
-        IXLWorksheet ws,
-        TeamImportResult teams, bool updateExisting)
+    private async Task ImportAthletes(IXLWorksheet ws, Dictionary<string, Guid> teams, List<CompetitionEvent> events)
     {
         var headers = HeaderMap.Create(ws);
         var teamColumn = headers.Require("Tên đơn vị", "Đơn vị", "Đoàn", "Mã đơn vị");
@@ -18,116 +16,181 @@ public partial class ExcelRegistrationImportService
         var genderColumn = headers.Require("Giới tính");
         var ageGroupColumn = headers.Require("Mã nhóm tuổi", "Nhóm tuổi");
         var eventsColumn = headers.Find("Nội dung", "Nội dung đăng ký");
-        var imageColumn = headers.Find("Link ảnh", "Ảnh", "Ảnh đại diện", "URL ảnh", "Photo URL", "Image URL");
+        var imageColumn = headers.Find(PhotoColumns);
 
         var existing = (await _db.Athletes.Include(a => a.Registrations).ToListAsync())
             .ToLookup(a => AthleteKey(a.TeamId, a.HoTen, a.NamSinh));
-        var drawn = (await _db.Matches.Select(x => x.EventId).Union(
-            _db.PerformanceOrders.Select(x => x.EventId)).ToListAsync()).ToHashSet();
-        var events = (await _db.Events.AsNoTracking().ToListAsync()).ToLookup(x => EventKey(x.Ten));
-        var imported = 0;
-        var updated = 0;
-        var registrations = 0;
-        var skipped = 0;
-        var images = 0;
-        var rows = ws.RowsUsed().Skip(1).Select(row => new {
+        var catalog = new EventCatalog(events);
+        var rows = ws.RowsUsed().Skip(1).Select(row => new
+        {
             Row = row,
-            Team = FindTeam(CellText(row, teamColumn), teams.TeamIds),
+            TeamName = CellText(row, teamColumn),
+            Team = FindTeam(CellText(row, teamColumn), teams),
             Name = CellText(row, nameColumn),
-            Birth = ParseYear(CellText(row, birthYearColumn))
-        }).ToList();
-        var counts = rows.ToLookup(r => AthleteKey(r.Team ?? Guid.Empty, r.Name, r.Birth));
+            BirthText = CellText(row, birthYearColumn),
+            GenderText = CellText(row, genderColumn),
+            AgeText = CellText(row, ageGroupColumn),
+            Names = eventsColumn is int col ? SplitEventNames(CellText(row, col)).ToList() : []
+        }).Where(r => r.TeamName + r.Name + r.BirthText != "").ToList();
+        var counts = rows.Where(r => r.Team != null && r.Name != "")
+            .ToLookup(r => AthleteKey(r.Team!.Value, r.Name, ParseYear(r.BirthText)));
+
         foreach (var item in rows)
         {
             var row = item.Row;
-            var line = $"Sheet {ws.Name}, dòng {row.RowNumber()}";
-            var age = ParseAge(CellText(row, ageGroupColumn));
-            var gender = ParseGender(CellText(row, genderColumn));
-            if (item.Team is not Guid team || item.Name.Length == 0 || item.Birth == 0 || age == 0 || gender == null)
+            var hasImage = imageColumn is int index && CellText(row, index).Length > 0;
+            void Report(string status, string note) => _result.DongVdv.Add(new AthleteImportRow(row.RowNumber(), item.TeamName,
+                item.Name, item.BirthText, item.GenderText, item.AgeText, item.Names, hasImage, status, note));
+
+            var birth = ParseYear(item.BirthText);
+            var age = ParseAge(item.AgeText);
+            var errors = new List<string>();
+            if (item.TeamName == "") errors.Add("Thiếu đơn vị.");
+            else if (item.Team == null) errors.Add("Đơn vị không có trong sheet Đơn vị.");
+            if (item.Name == "") errors.Add("Thiếu họ tên.");
+            if (birth == 0) errors.Add($"Năm sinh phải từ 1970 đến {DateTime.Now.Year}.");
+            if (ParseGender(item.GenderText) is not GioiTinh gender)
             {
-                skipped++;
-                Warn($"{line}: kiểm tra đơn vị, họ tên, năm sinh, giới tính và mã nhóm tuổi (1–4).");
+                gender = default;
+                errors.Add("Giới tính chỉ nhận Nam hoặc Nữ.");
+            }
+            if (age == 0) errors.Add("Nhóm tuổi chỉ nhận 1, 2, 3 hoặc 4.");
+            if (errors.Count > 0 || item.Team is not Guid team)
+            {
+                Report(ImportStatus.Error, string.Join(" ", errors));
                 continue;
             }
-            var key = AthleteKey(team, item.Name, item.Birth);
-            if (counts[key].Count() != 1 || existing[key].Count() > 1)
+
+            var key = AthleteKey(team, item.Name, birth);
+            if (counts[key].Count() > 1 || existing[key].Count() > 1)
             {
-                skipped++;
-                Warn($"{line}: trùng đơn vị, tên và năm sinh của {item.Name}. Không thể xác định duy nhất VĐV.");
+                Report(ImportStatus.Error, "Có hai người trùng đơn vị, họ tên và năm sinh nên không phân biệt được.");
                 continue;
             }
             var athlete = existing[key].SingleOrDefault();
-            if (athlete != null && (!updateExisting || athlete.GioiTinh != gender || athlete.NhomTuoi != age))
+            var wanted = new HashSet<Guid>();
+            foreach (var name in item.Names)
+                if (catalog.Find(name, gender, age, out var error) is CompetitionEvent e) wanted.Add(e.Id);
+                else errors.Add(error);
+            if (errors.Count > 0)
             {
-                skipped++;
-                Warn($"{line}: {item.Name} đã tồn tại, chưa cho phép cập nhật hoặc khác giới tính/nhóm tuổi.");
+                Report(ImportStatus.Error, string.Join(" ", errors));
                 continue;
             }
 
-            var wanted = new HashSet<Guid>();
-            var invalid = false;
-            var names = eventsColumn is int col ? CellText(row, col) : "";
-            foreach (var name in SplitEventNames(names))
-            {
-                var eligible = events[EventKey(name)].Where(e => e.GioiTinh == GioiTinhNoiDung.HonHop
-                    || e.GioiTinh == (gender == GioiTinh.Nam ? GioiTinhNoiDung.Nam : GioiTinhNoiDung.Nu)).ToList();
-                var matches = eligible.Where(x => x.NhomTuoi == age).ToList();
-                if (matches.Count == 0) matches = eligible.Where(x => x.NhomTuoi == 0).ToList();
-                if (matches.Count != 1)
-                {
-                    Warn($"{line}: không xác định duy nhất nội dung “{name}” theo nhóm tuổi và giới tính. Bỏ qua dòng.");
-                    invalid = true;
-                    break;
-                }
-                wanted.Add(matches[0].Id);
-            }
-            if (invalid) { skipped++; continue; }
+            var notes = new List<string>();
+            if (athlete != null && athlete.GioiTinh != gender) notes.Add($"Giới tính {GenderText(athlete.GioiTinh)} → {GenderText(gender)}.");
+            if (athlete != null && athlete.NhomTuoi != age) notes.Add($"Nhóm tuổi {athlete.NhomTuoi} → {age}.");
+            var newProfile = notes.Count > 0;
 
             var current = athlete?.Registrations.Select(r => r.EventId).ToHashSet() ?? [];
-            // Ô trống không phải lệnh hủy đăng ký. Không đổi thành phần sau bốc thăm.
-            if (wanted.Count == 0) wanted.UnionWith(current);
-            var changes = new HashSet<Guid>(current);
-            changes.SymmetricExceptWith(wanted);
-            if (changes.Overlaps(drawn))
+            // Ô trống không phải lệnh hủy đăng ký. Chỉ bỏ nội dung không còn hợp với giới tính, nhóm tuổi mới.
+            if (item.Names.Count == 0)
+                wanted.UnionWith(events.Where(e => current.Contains(e.Id) && (!newProfile || IsOpen(e, gender, age))).Select(e => e.Id));
+            var added = events.Where(e => wanted.Contains(e.Id) && !current.Contains(e.Id)).ToList();
+            var removed = events.Where(e => current.Contains(e.Id) && !wanted.Contains(e.Id)).ToList();
+            // Người đã có mà không chọn cập nhật thì chỉ lấy ảnh còn thiếu.
+            var update = athlete == null || _updateExisting;
+            if (update && added.Concat(removed).Where(e => _drawn.Contains(e.Id)).ToList() is { Count: > 0 } locked)
             {
-                Warn($"{line}: nội dung đã bốc thăm, bỏ qua dòng của {item.Name}.");
-                skipped++;
+                Report(ImportStatus.Error, $"Đã bốc thăm {Names(locked)} nên không đổi được danh sách. "
+                    + "Nếu nội dung chưa thi, hãy bấm Reset bốc thăm trước.");
                 continue;
             }
 
-            var image = UseImage("athletes", row.RowNumber());
-            if (image != null) images++;
-            else if (imageColumn is int index && CellText(row, index).Length > 0)
-                _imageWarnings.Add($"{line}: không tải được ảnh VĐV {item.Name}.");
+            // Đổi nhóm tuổi thì nội dung cùng tên chuyển theo, không cần kể ra.
+            var moved = newProfile ? added.Select(EventNames.Short).Intersect(removed.Select(EventNames.Short)).ToHashSet() : [];
+            if (Names(added, moved) is { Length: > 0 } more) notes.Add($"Thêm {more}.");
+            if (Names(removed, moved) is { Length: > 0 } less) notes.Add($"Bỏ {less}.");
+            var noImage = string.IsNullOrEmpty(athlete?.AnhDaiDien);
+            if (!update && !noImage && HasNewImage("athletes", row, imageColumn, athlete!.AnhDaiDien)) notes.Add("Đổi ảnh.");
+            if (!update && notes.Count > 0)
+            {
+                _result.CoTheCapNhat++;
+                notes[0] = NotUpdated + notes[0];
+                newProfile = false;
+                added = [];
+                removed = [];
+            }
 
+            var (changed, image) = update || noImage
+                ? UseImage("athletes", row, imageColumn, $"ảnh VĐV {item.Name}", athlete?.AnhDaiDien) : (false, null);
+            if (changed)
+            {
+                _result.AnhVdv++;
+                notes.Insert(0, noImage ? "Thêm ảnh." : "Đổi ảnh.");
+            }
             if (athlete == null)
             {
                 athlete = new Athlete
                 {
-                    Id = Guid.NewGuid(),
-                    TeamId = team,
-                    HoTen = item.Name,
-                    NamSinh = item.Birth,
-                    GioiTinh = gender.Value,
-                    NhomTuoi = age
+                    Id = Guid.NewGuid(), TeamId = team, HoTen = item.Name, NamSinh = birth, GioiTinh = gender, NhomTuoi = age
                 };
                 _db.Athletes.Add(athlete);
-                imported++;
+                _result.Vdv++;
+                Report(ImportStatus.New, "");
             }
-            else if (changes.Count != 0 || (image != null && athlete.AnhDaiDien != image))
+            else if (added.Count + removed.Count == 0 && !changed && !newProfile)
             {
-                _db.Registrations.RemoveRange(athlete.Registrations.Where(r => !wanted.Contains(r.EventId)).ToList());
-                updated++;
+                Report(ImportStatus.Existing, string.Join(" ", notes));
+                continue;
             }
-            else { skipped++; continue; }
+            else
+            {
+                if (newProfile) (athlete.GioiTinh, athlete.NhomTuoi) = (gender, age);
+                _db.Registrations.RemoveRange(athlete.Registrations.Where(r => removed.Any(e => e.Id == r.EventId)).ToList());
+                _result.VdvCapNhat++;
+                Report(ImportStatus.Updated, string.Join(" ", notes));
+            }
 
             if (image != null) athlete.AnhDaiDien = image;
-            foreach (var eventId in wanted.Except(current))
-            {
-                _db.Registrations.Add(new Registration { Id = Guid.NewGuid(), AthleteId = athlete.Id, EventId = eventId });
-                registrations++;
-            }
+            foreach (var e in added)
+                _db.Registrations.Add(new Registration { Id = Guid.NewGuid(), AthleteId = athlete.Id, EventId = e.Id });
+            _result.DangKyNoiDung += added.Count;
         }
-        return new ImportCount(imported, registrations, skipped, images, updated);
+
+        // Người đã rút hoặc đã sửa tên, năm sinh trên web vẫn còn bản cũ trong phần mềm.
+        var units = rows.Where(r => r.Team != null).Select(r => r.Team!.Value).ToHashSet();
+        var unitNames = _db.Teams.Local.ToDictionary(t => t.Id, t => t.Ten);
+        _result.VdvNgoaiTep.AddRange(existing.Where(g => !counts.Contains(g.Key)).SelectMany(g => g)
+            .Where(a => units.Contains(a.TeamId))
+            .Select(a => $"{unitNames[a.TeamId]}: {a.HoTen}, {a.NamSinh}").Order(StringComparer.CurrentCultureIgnoreCase));
+    }
+
+    private static string Names(IEnumerable<CompetitionEvent> events, HashSet<string>? except = null) =>
+        string.Join(", ", events.Select(EventNames.Short).Where(name => except?.Contains(name) != true));
+
+    private static string GenderText(GioiTinh gender) => gender == GioiTinh.Nam ? "Nam" : "Nữ";
+
+    private static bool IsOpen(CompetitionEvent e, GioiTinh gender) => e.GioiTinh == GioiTinhNoiDung.HonHop
+        || e.GioiTinh == (gender == GioiTinh.Nam ? GioiTinhNoiDung.Nam : GioiTinhNoiDung.Nu);
+
+    private static bool IsOpen(CompetitionEvent e, GioiTinh gender, int age) =>
+        IsOpen(e, gender) && (e.NhomTuoi == age || e.NhomTuoi == 0);
+
+    // Tìm nội dung theo tên ngắn hoặc tên đầy đủ, chỉ trong các nội dung mà VĐV được thi.
+    private sealed class EventCatalog(List<CompetitionEvent> events)
+    {
+        private readonly ILookup<string, CompetitionEvent> _byName = events
+            .SelectMany(e => new[] { EventNames.Short(e), EventNames.Full(e) }.Select(EventKey).Distinct().Select(key => (key, e)))
+            .ToLookup(x => x.key, x => x.e);
+
+        public CompetitionEvent? Find(string name, GioiTinh gender, int age, out string error)
+        {
+            var named = _byName[EventKey(name)].ToList();
+            var open = named.Where(e => IsOpen(e, gender)).ToList();
+            // Nội dung của đúng nhóm tuổi được ưu tiên hơn nội dung mở cho mọi nhóm tuổi.
+            var matches = open.Where(e => e.NhomTuoi == age).ToList();
+            if (matches.Count == 0) matches = open.Where(e => e.NhomTuoi == 0).ToList();
+
+            error = matches.Count switch
+            {
+                1 => "",
+                > 1 => $"Có nhiều nội dung cùng tên \"{name}\".",
+                _ when named.Count == 0 => $"Không có nội dung \"{name}\".",
+                _ => $"Nội dung \"{name}\" không có cho {GenderText(gender)} nhóm tuổi {age}.",
+            };
+            return matches.Count == 1 ? matches[0] : null;
+        }
     }
 }
