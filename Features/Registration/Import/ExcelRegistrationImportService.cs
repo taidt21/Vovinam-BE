@@ -33,26 +33,6 @@ public partial class ExcelRegistrationImportService
         _imageService = imageService;
     }
 
-    // Nhập riêng nội dung thi. Nhận cả tệp chỉ có nội dung lẫn tệp xuất đầy đủ.
-    public async Task<RegistrationImportResult> ImportEventsAsync(Stream stream, bool preview)
-    {
-        using var wb = OpenWorkbook(stream);
-        var sheet = GetSheet(wb, EventSheets) ?? (wb.Worksheets.Count == 1 ? wb.Worksheets.First() : null)
-            ?? throw new InvalidDataException("Không tìm thấy sheet \"Nội dung\" trong file Excel.");
-
-        _result = new() { XemTruoc = preview };
-        _updateExisting = true;
-        await using var tx = preview ? null : await _db.BeginCompetitionChangeAsync();
-        _drawn = await _db.DrawnEventsAsync();
-        await ImportEvents(sheet);
-        if (tx != null)
-        {
-            await _db.SaveChangesAsync();
-            await tx.CommitAsync();
-        }
-        return _result;
-    }
-
     public async Task<RegistrationImportResult> ImportAsync(Stream stream, bool updateExisting, bool preview)
     {
         using var wb = OpenWorkbook(stream);
@@ -63,11 +43,10 @@ public partial class ExcelRegistrationImportService
 
         if (athleteSheet == null && wb.Worksheets.Count == 1 && eventsSheet == null && teamsSheet == null && staffSheet == null)
             athleteSheet = wb.Worksheets.First();
-        // Tệp chỉ có đơn vị hoặc cán bộ đoàn vẫn nhập được.
-        if ((athleteSheet ?? staffSheet ?? teamsSheet) is not IXLWorksheet people)
-            throw new InvalidDataException(eventsSheet is null
-                ? "Không tìm thấy sheet \"VĐV\" trong file Excel."
-                : "File này chỉ có nội dung thi. Hãy nhập ở trang Thiết lập giải, mục Nội dung thi.");
+        // Tệp chỉ có nội dung thi, đơn vị hoặc cán bộ đoàn vẫn nhập được.
+        var people = athleteSheet ?? staffSheet ?? teamsSheet;
+        if (people == null && eventsSheet == null)
+            throw new InvalidDataException("Không tìm thấy sheet \"Nội dung\" hoặc \"VĐV\" trong file Excel.");
 
         _updateExisting = updateExisting;
         async Task Read(bool dryRun)
@@ -75,6 +54,7 @@ public partial class ExcelRegistrationImportService
             _result = new() { XemTruoc = dryRun };
             _drawn = await _db.DrawnEventsAsync();
             var events = await ImportEvents(eventsSheet);
+            if (people == null) return;
             var teams = await ImportTeams(teamsSheet ?? people, teamsSheet == null);
             await ImportStaff(staffSheet, teams);
             if (athleteSheet != null) await ImportAthletes(athleteSheet, teams, events);

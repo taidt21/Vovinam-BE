@@ -22,21 +22,15 @@ public class RegistrationImportController : ControllerBase
     }
 
     [HttpPost("registration")]
-    public Task<IActionResult> Registration(IFormFile file, [FromQuery] bool updateExisting = false, [FromQuery] bool preview = false) =>
-        Run(file, stream => _service.ImportAsync(stream, updateExisting, preview), "EventsChanged", "AthletesChanged", "TeamsChanged");
-
-    [HttpPost("events")]
-    public Task<IActionResult> Events(IFormFile file, [FromQuery] bool preview = false) =>
-        Run(file, stream => _service.ImportEventsAsync(stream, preview), "EventsChanged");
-
-    private async Task<IActionResult> Run(IFormFile file, Func<Stream, Task<RegistrationImportResult>> import, params string[] changes)
+    public async Task<IActionResult> Registration(IFormFile file, [FromQuery] bool updateExisting = false, [FromQuery] bool preview = false)
     {
         if (file == null || file.Length == 0) return BadRequest("Thiếu file Excel");
         try
         {
             await using var stream = file.OpenReadStream();
-            var result = await import(stream);
-            if (!result.XemTruoc) await Task.WhenAll(changes.Select(name => _hub.Clients.All.SendAsync(name)));
+            var result = await _service.ImportAsync(stream, updateExisting, preview);
+            if (!result.XemTruoc)
+                await Task.WhenAll(new[] { "EventsChanged", "AthletesChanged", "TeamsChanged" }.Select(name => _hub.Clients.All.SendAsync(name)));
             return Ok(result);
         }
         catch (InvalidDataException ex)
