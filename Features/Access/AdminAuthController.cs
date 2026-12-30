@@ -30,8 +30,12 @@ public class AdminAuthController : ControllerBase
     }
 
     [HttpPost("login")]
-    public async Task<ActionResult<AdminAuthResponseDto>> Login(AdminLoginDto dto)
+    public async Task<ActionResult<AdminAuthResponseDto>> Login(AdminLoginDto dto, [FromServices] LoginThrottle throttle)
     {
+        var address = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "";
+        if (throttle.TryEnter(address, dto.Username, DateTimeOffset.UtcNow) is var wait and > 0)
+            return StatusCode(StatusCodes.Status429TooManyRequests, $"Sai mật khẩu nhiều lần. Hãy thử lại sau {wait} giây.");
+
         var adminUsername = _config["AdminAuth:Username"];
         var adminPassword = _config["AdminAuth:Password"];
 
@@ -43,12 +47,15 @@ public class AdminAuthController : ControllerBase
         // chỉ vì riêng tài khoản admin chưa cấu hình.
         if (!string.IsNullOrEmpty(adminUsername) && !string.IsNullOrEmpty(adminPassword)
             && dto.Username == adminUsername && dto.Password == adminPassword)
+        {
+            throttle.Succeeded(address, dto.Username);
             return Ok(new AdminAuthResponseDto
             {
                 Token = GenerateJwt("admin", "Admin", null, null, _sessions.AdminStamp()),
                 Role = "Admin",
                 CourtId = null,
             });
+        }
 
         // Tài khoản Bàn thư ký — do Admin tự tạo ở Thiết lập giải, nằm
         // trong database, mật khẩu đã băm (không so sánh chuỗi thô).
@@ -59,6 +66,7 @@ public class AdminAuthController : ControllerBase
             var ketQua = _hasher.VerifyHashedPassword(account, account.PasswordHash, dto.Password);
             if (ketQua == PasswordVerificationResult.Success || ketQua == PasswordVerificationResult.SuccessRehashNeeded)
             {
+                throttle.Succeeded(address, dto.Username);
                 if (string.IsNullOrEmpty(account.CourtId))
                     return this.CourtDenied("Tài khoản chưa được gán sân. Nhờ Ban tổ chức gán sân trong Thiết lập giải.");
                 return Ok(new AdminAuthResponseDto

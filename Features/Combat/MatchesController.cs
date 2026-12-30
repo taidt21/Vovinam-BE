@@ -64,6 +64,7 @@ public partial class MatchesController : ControllerBase
 
         var snapshot = await _db.MatchLiveSnapshots.FindAsync(id);
         var matchState = snapshot != null ? JsonNode.Parse(snapshot.StateJson) : null;
+        DateTimeOffset.TryParse((string?)matchState?["logFromUtc"], out var openedAt);
 
         // .OrderBy(Luc) PHẢI đứng SAU ToListAsync() — cột DateTimeOffset
         // được lưu dạng chuỗi, ORDER BY trong SQL sẽ so theo chữ chứ
@@ -84,6 +85,8 @@ public partial class MatchesController : ControllerBase
                 })
                 .ToListAsync()
         )
+            // Trận bị trả lại rồi mở lại thì nhật ký của lần mở trước không thuộc kết quả này.
+            .Where(l => l.luc >= openedAt)
             .OrderBy(l => l.luc)
             .ToList();
 

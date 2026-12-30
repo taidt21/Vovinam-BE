@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
 using VovinamApi.Models;
+using VovinamApi.Services;
 
 namespace VovinamApi.Controllers;
 
@@ -13,12 +14,6 @@ public class TheVdvLogosController : ControllerBase
     private readonly ApplicationDbContext _db;
     private readonly IWebHostEnvironment _env;
 
-    // Chỉ nhận đúng vài đuôi ảnh phổ biến — logo thường là PNG nền trong
-    // suốt, nhưng cho cả JPG/WEBP phòng khi BTC có sẵn file khác định dạng.
-    private static readonly HashSet<string> DuoiChoPhep = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".png", ".jpg", ".jpeg", ".webp", ".svg",
-    };
     private const long KichThuocToiDaByte = 5 * 1024 * 1024; // 5MB — logo không cần to hơn
 
     public TheVdvLogosController(ApplicationDbContext db, IWebHostEnvironment env)
@@ -42,9 +37,8 @@ public class TheVdvLogosController : ControllerBase
         if (file == null || file.Length == 0) return BadRequest("Chưa chọn file.");
         if (file.Length > KichThuocToiDaByte) return BadRequest("File quá 5MB.");
 
-        var ext = Path.GetExtension(file.FileName);
-        if (!DuoiChoPhep.Contains(ext))
-            return BadRequest("Chỉ nhận file ảnh (PNG, JPG, WEBP, SVG).");
+        var ext = await ImageFiles.ExtensionAsync(file) ?? (await ImageFiles.IsSvgAsync(file) ? ".svg" : null);
+        if (ext is null) return BadRequest("Tệp không phải ảnh PNG, JPG, WebP hoặc SVG. Hãy chọn ảnh khác.");
 
         var webRoot = string.IsNullOrWhiteSpace(_env.WebRootPath)
             ? Path.Combine(_env.ContentRootPath, "wwwroot")

@@ -34,7 +34,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions { OnPrepareResponse = file => VovinamApi.Services.ImageFiles.ProtectUploads(file.Context) });
 app.UseCors("PortalFrontend");
 app.UseAuthentication();
 app.UseAuthorization();

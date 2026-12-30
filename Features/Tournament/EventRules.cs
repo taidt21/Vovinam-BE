@@ -48,6 +48,12 @@ internal static class EventRules
         return errors;
     }
 
+    internal static bool IsOpen(CompetitionEvent e, GioiTinh gender) => e.GioiTinh == GioiTinhNoiDung.HonHop
+        || e.GioiTinh == (gender == GioiTinh.Nam ? GioiTinhNoiDung.Nam : GioiTinhNoiDung.Nu);
+
+    internal static bool IsOpen(CompetitionEvent e, GioiTinh gender, int age) =>
+        IsOpen(e, gender) && (e.NhomTuoi == age || e.NhomTuoi == 0);
+
     internal static string AgeText(int age) => age == 0 ? "Nhóm tuổi hỗn hợp" : $"Nhóm tuổi {age}";
 
     // "5 người", "4–6 người", trống khi chưa đặt.

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
+using VovinamApi.Hubs;
 using VovinamApi.Services;
 
 namespace VovinamApi.Infrastructure;
@@ -28,8 +29,12 @@ internal static class ServiceRegistration
         builder.Services.AddSingleton<LiveCourtStateStore>();
         // Đăng ký sau PressJournal: phiếu còn trên đĩa phải được ghi lại trước khi khôi phục sân.
         builder.Services.AddHostedService<CourtClockService>();
+        builder.Services.AddSingleton<WebResultsPublisher>();
+        builder.Services.AddHostedService(provider => provider.GetRequiredService<WebResultsPublisher>());
+        builder.Services.AddSingleton<HubLifetimeManager<MatchHub>, ResultChangeListener>();
         builder.Services.AddSingleton<ManHinhCongKhaiLauncher>();
         builder.Services.AddSingleton<AccountSessions>();
+        builder.Services.AddSingleton<LoginThrottle>();
 
         builder.Services.AddScoped<MatchResultService>();
         builder.Services.AddScoped<QuyenScoreService>();

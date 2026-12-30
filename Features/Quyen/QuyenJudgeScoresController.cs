@@ -74,8 +74,8 @@ public class QuyenJudgeScoresController(QuyenScoreService scores, ApplicationDbC
     {
         if (User.AssignedCourt() is string court && !await db.IsPerformingOnCourtAsync(court, eventId, athleteId, teamId))
             return this.CourtDenied(QuyenCourtAccess.Denied);
-        await scores.Unlock(eventId, athleteId, teamId);
-        return NoContent();
+        var result = await scores.Unlock(eventId, athleteId, teamId);
+        return result.ToResponse(_ => NoContent());
     }
 
     [Authorize(Roles = "Admin,BanThuKy")]
@@ -85,7 +85,7 @@ public class QuyenJudgeScoresController(QuyenScoreService scores, ApplicationDbC
     {
         if (User.AssignedCourt() is string court && !await db.IsPerformingOnCourtAsync(court, eventId, athleteId, teamId))
             return this.CourtDenied(QuyenCourtAccess.Denied);
-        await scores.DeleteForPerformance(eventId, athleteId, teamId);
-        return NoContent();
+        var result = await scores.DeleteForPerformance(eventId, athleteId, teamId);
+        return result.ToResponse(_ => NoContent());
     }
 }

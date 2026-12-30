@@ -14,7 +14,8 @@ public class MatchDto
     public Guid? NguoiThangId { get; set; }
     public string? CourtId { get; set; }
 }
-public record FinishMatchDto(Guid NguoiThangId, string LyDoKetThuc, string? CourtId,
+// NguoiThangId null khi cả hai VĐV cùng bị loại hoặc bỏ cuộc.
+public record FinishMatchDto(Guid? NguoiThangId, string LyDoKetThuc, string? CourtId,
     string? MatchRunId, long? ExpectedUpdatedAt);
 
 // null cho cả hai giá trị mới chỉ có nghĩa là đấu lại nếu Action là "replay".

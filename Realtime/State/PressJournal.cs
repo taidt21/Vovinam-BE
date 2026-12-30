@@ -15,6 +15,10 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
     ILogger<PressJournal> logger) : IHostedService, IDisposable
 {
     internal static readonly string Folder = Path.Combine(AppContext.BaseDirectory, "pending-presses");
+    // Phiếu không đọc được hoặc không còn khớp trận nào. Giữ lại để đối chiếu, không để một tệp chặn cả giải.
+    private static readonly string BrokenFolder = Path.Combine(Folder, "hong");
+    private const string AnyCourt = "";
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _broken = new();
     // Press là null khi thư ký tạm dừng: chỉ có trạng thái mới, không có phiếu nào.
     internal sealed record Entry(string Court, Guid Match, string? Run, string? Snapshot,
         LiveCourtStateStore.LogEntry? Press, LiveCourtStateStore.LogEntry? Score);
@@ -47,6 +51,7 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
 
     internal bool IsDelayed(string court) => Find(court)?.Delayed == true;
     internal bool IsRecovering(string court) => Find(court)?.Recovery.IsCompleted == false;
+    internal bool HasBroken(string court) => _broken.ContainsKey(court) || _broken.ContainsKey(AnyCourt);
     internal bool HasPending
     {
         get { lock (_courts) return _courts.Values.Any(q => Volatile.Read(ref q.Count) != 0); }
@@ -59,14 +64,22 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
         // của sân đó để thử lại. Không cho sân này dùng tỷ số cũ trong lúc chờ.
         foreach (var path in Directory.GetFiles(Folder, "*.press").Order(StringComparer.Ordinal))
         {
-            var entry = JsonSerializer.Deserialize<Entry>(await File.ReadAllBytesAsync(path, token))
-                ?? throw new InvalidDataException($"Không đọc được phiếu {path}");
+            if (Read(await File.ReadAllBytesAsync(path, token)) is not Entry entry)
+            {
+                SetAside(path, null, "Tệp phiếu trống hoặc dở dang, có thể do mất điện");
+                continue;
+            }
             if (!_courts.TryGetValue(entry.Court, out var queue))
             {
                 try
                 {
                     await PersistAsync(entry, token);
                     File.Delete(path);
+                    continue;
+                }
+                catch (InvalidDataException ex)
+                {
+                    SetAside(path, entry.Court, ex.Message);
                     continue;
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
@@ -164,6 +177,13 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
                     File.Delete(item.Path);
                     break;
                 }
+                catch (InvalidDataException ex)
+                {
+                    // Trận đã đổi thì thử lại bao nhiêu lần cũng không ghi được.
+                    SetAside(item.Path, item.Data.Court, ex.Message);
+                    await ReportBrokenAsync(item.Data.Court, token);
+                    break;
+                }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
                     logger.LogError(ex, "Sân {Court} chưa lưu {File}, sẽ thử lại", queue.Court, Path.GetFileName(item.Path));
@@ -178,6 +198,34 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
             item.Saved.TrySetResult();
             if (remaining == 0) await ReportDelayAsync(queue, false, token);
         }
+    }
+
+    private static Entry? Read(byte[] data)
+    {
+        try
+        {
+            var entry = JsonSerializer.Deserialize<Entry>(data);
+            return entry is { Court.Length: > 0 } && (entry.Press == null || Guid.TryParse(entry.Press.Id, out _))
+                && (entry.Score == null || Guid.TryParse(entry.Score.Id, out _)) ? entry : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private void SetAside(string path, string? court, string reason)
+    {
+        logger.LogError("Bỏ qua phiếu {File} của sân {Court}: {Reason}. Tệp được chuyển vào {Folder}.",
+            Path.GetFileName(path), court ?? "không rõ", reason, BrokenFolder);
+        _broken[court ?? AnyCourt] = 0;
+        // Phiếu giữ trong bộ nhớ vì ổ đĩa lỗi thì không có tệp để chuyển.
+        if (!File.Exists(path)) return;
+        Directory.CreateDirectory(BrokenFolder);
+        File.Move(path, Path.Combine(BrokenFolder, $"{DateTime.Now:yyyyMMdd-HHmmss}-{Path.GetFileName(path)}"), overwrite: true);
+    }
+
+    private async Task ReportBrokenAsync(string court, CancellationToken token)
+    {
+        try { await hub.Clients.Group(MatchHub.GroupName(court)).SendAsync("PressBroken", court, token); }
+        catch (Exception ex) { logger.LogWarning(ex, "Không báo được phiếu lỗi của sân {Court}", court); }
     }
 
     private async Task ReportDelayAsync(CourtQueue queue, bool delayed, CancellationToken token)
@@ -207,7 +255,8 @@ public sealed class PressJournal(IServiceScopeFactory scopes, IHubContext<MatchH
         // Lệnh tạm dừng không có phiếu, áp lại vẫn ra cùng trạng thái vì lệnh sau phải chờ nó lưu xong.
         if (entry.Press != null && Guid.Parse(entry.Press.Id) is var id && await db.MatchLogEntries.AnyAsync(x => x.Id == id, token)) return;
 
-        var snapshot = await db.MatchLiveSnapshots.SingleAsync(s => s.Id == entry.Match, token);
+        var snapshot = await db.MatchLiveSnapshots.SingleOrDefaultAsync(s => s.Id == entry.Match, token)
+            ?? throw new InvalidDataException("Phiếu thuộc trận không còn trong dữ liệu.");
         var current = JsonNode.Parse(snapshot.StateJson);
         if ((string?)current?["matchRunId"] != entry.Run || (string?)current?["courtId"] != entry.Court ||
             !await db.Matches.AnyAsync(m => m.Id == entry.Match && m.CourtId == entry.Court &&

@@ -175,25 +175,49 @@ public sealed class QuyenScoreService(ApplicationDbContext db, IHubContext<Match
         return CommandResult<bool>.Success(existing == null);
     }
 
-    internal async Task Unlock(
+    // Lượt đã xác nhận xong mà mất khóa thì VĐV biến mất khỏi bảng xếp hạng nhưng lịch vẫn ghi là xong.
+    // Vì vậy mở khóa cũng bỏ luôn dấu hoàn thành, và chỉ được làm khi lượt còn trên sân để chốt lại.
+    internal async Task<CommandResult<bool>> Unlock(
         Guid eventId, Guid? athleteId, Guid? teamId)
     {
         await using var tx = await db.BeginCompetitionChangeAsync();
+        var done = await db.QuyenLuotHoanThanhs.FirstOrDefaultAsync(x => x.EventId == eventId
+            && x.AthleteId == athleteId && x.TeamId == teamId && x.LyDo == "hoan_thanh");
+        if (done != null)
+        {
+            var turns = await db.QuyenLiveSnapshots.AsNoTracking().ToListAsync();
+            if (!turns.Any(q => q.ReadPerformance(eventId, athleteId, teamId) != null))
+                return CommandResult<bool>.Conflict("Lượt này đã hoàn thành và không còn trên sân nên không mở khóa điểm được.");
+            db.QuyenLuotHoanThanhs.Remove(done);
+            await db.SaveChangesAsync();
+        }
         var removed = await db.QuyenScoreLocks.Where(l => l.EventId == eventId
             && l.AthleteId == athleteId && l.TeamId == teamId).ExecuteDeleteAsync();
         await tx.CommitAsync();
+        if (done != null)
+        {
+            // Bảng tổng kết đang chiếu không còn đúng.
+            foreach (var (courtId, revision) in courts.ClearSummariesForEvent(eventId))
+                await hub.Clients.Group(MatchHub.GroupName(courtId)).SendAsync("EventSummaryCleared", courtId, revision);
+            await hub.Clients.All.SendAsync("QuyenTurnsChanged");
+        }
         if (removed > 0) await NotifyChanged(eventId, athleteId, teamId, "lock");
+        return CommandResult<bool>.Success(removed > 0);
     }
 
-    internal async Task DeleteForPerformance(
+    internal async Task<CommandResult<bool>> DeleteForPerformance(
         Guid eventId, Guid? athleteId, Guid? teamId)
     {
         await using var tx = await db.BeginCompetitionChangeAsync();
+        if (await db.QuyenLuotHoanThanhs.AnyAsync(x => x.EventId == eventId && x.AthleteId == athleteId && x.TeamId == teamId)
+            || await db.QuyenScoreLocks.AnyAsync(x => x.EventId == eventId && x.AthleteId == athleteId && x.TeamId == teamId))
+            return CommandResult<bool>.Conflict("Lượt này đã khóa điểm hoặc đã hoàn thành. Dùng \"Cho thi lại từ đầu\" nếu muốn chấm lại.");
         var scores = await db.QuyenJudgeScores.Where(s =>
             s.EventId == eventId && s.AthleteId == athleteId && s.TeamId == teamId).ToListAsync();
         db.QuyenJudgeScores.RemoveRange(scores);
         await db.SaveChangesAsync();
         await tx.CommitAsync();
         if (scores.Count > 0) await NotifyChanged(eventId, athleteId, teamId);
+        return CommandResult<bool>.Success(scores.Count > 0);
     }
 }

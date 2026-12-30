@@ -27,7 +27,6 @@ public sealed class RegistrationImportResult
     public List<string> DonViNgoaiTep { get; } = [];
     public List<string> VdvNgoaiTep { get; } = []; // chỉ tính các đơn vị có trong tệp
     public List<string> DoiHinh { get; } = []; // đội thiếu hoặc thừa người
-    public List<string> DonViTrung { get; } = []; // tên đã có ở dòng trên nên gộp làm một đơn vị
     public List<string> CanhBao { get; } = []; // dòng lỗi ở sheet cán bộ
     public List<string> CanhBaoAnh { get; } = [];
 }

@@ -21,10 +21,6 @@ public class TrongTaiController : ControllerBase
     private readonly PressRules _rules;
     private const string OtherCourt = "Trọng tài này thuộc sân khác. Chỉ thư ký sân đó hoặc Admin được thay đổi.";
 
-    private static readonly HashSet<string> DuoiAnhChoPhep = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".png", ".jpg", ".jpeg", ".webp",
-    };
     private const long AnhKichThuocToiDaByte = 5 * 1024 * 1024;
 
     public TrongTaiController(ApplicationDbContext db, IHubContext<MatchHub> hub, IWebHostEnvironment env,
@@ -43,7 +39,7 @@ public class TrongTaiController : ControllerBase
 
     [Authorize(Roles = "Admin,BanThuKy")]
     [HttpPost]
-    public async Task<ActionResult<TrongTaiDto>> Create(TrongTaiUpsertDto dto)
+    public async Task<ActionResult<TrongTaiDto>> Create(TrongTaiCreateDto dto)
     {
         if (string.IsNullOrEmpty(dto.CourtId)) dto.CourtId = User.AssignedCourt();
         if (!User.CanManageCourt(dto.CourtId)) return this.CourtDenied();
@@ -87,17 +83,20 @@ public class TrongTaiController : ControllerBase
 
     [Authorize(Roles = "Admin,BanThuKy")]
     [HttpPut("{id}")]
-    public async Task<IActionResult> Update(Guid id, TrongTaiUpsertDto dto)
+    public async Task<IActionResult> Update(Guid id, TrongTaiUpdateDto dto)
     {
         var trongTai = await _db.TrongTais.FirstOrDefaultAsync(t => t.Id == id);
         if (trongTai is null) return NotFound();
         if (!User.CanManageCourt(trongTai.CourtId)) return this.CourtDenied(OtherCourt);
+        if (dto.HoTen != null && string.IsNullOrWhiteSpace(dto.HoTen)) return BadRequest("Hãy nhập họ tên trọng tài.");
+        var courtId = dto.HasCourt ? dto.CourtId : trongTai.CourtId;
+        var position = dto.HasPosition ? dto.ThuTuGiamDinh : trongTai.ThuTuGiamDinh;
         // Được chuyển người của mình sang sân khác, nhưng không được xếp đội hình của sân đó.
-        if (dto.ThuTuGiamDinh is not null && !User.CanManageCourt(dto.CourtId)) return this.CourtDenied(OtherCourt);
+        if (position is not null && !User.CanManageCourt(courtId)) return this.CourtDenied(OtherCourt);
 
-        if (dto.ThuTuGiamDinh is not null)
+        if (position is not null)
         {
-            var loi = await KiemTraTrungSo(dto.CourtId, dto.ThuTuGiamDinh.Value, id);
+            var loi = await KiemTraTrungSo(courtId, position.Value, id);
             if (loi is not null) return loi;
         }
 
@@ -108,16 +107,16 @@ public class TrongTaiController : ControllerBase
         // chọn lại nữa), nên KHÔNG được nhả khoá lúc đó — nhả nhầm sẽ mở
         // đường cho người khác chọn TRÙNG tên trong khi họ vẫn đang hoạt
         // động (dù đang là dự bị) trên đúng máy đó.
-        var matSan = trongTai.CourtId != dto.CourtId;
+        var matSan = trongTai.CourtId != courtId;
         if (matSan)
         {
             trongTai.DaChonThietBi = false;
         }
 
-        trongTai.HoTen = dto.HoTen;
-        trongTai.CourtId = dto.CourtId;
-        trongTai.ThuTuGiamDinh = dto.ThuTuGiamDinh;
-        trongTai.DonVi = dto.DonVi;
+        trongTai.HoTen = dto.HoTen ?? trongTai.HoTen;
+        trongTai.CourtId = courtId;
+        trongTai.ThuTuGiamDinh = position;
+        if (dto.HasUnit) trongTai.DonVi = dto.DonVi;
 
         await _rules.SaveAsync(_db, trongTai.Id);
         await _hub.Clients.All.SendAsync("TrongTaiChanged");
@@ -138,8 +137,7 @@ public class TrongTaiController : ControllerBase
 
         if (file == null || file.Length == 0) return BadRequest("Chưa chọn file.");
         if (file.Length > AnhKichThuocToiDaByte) return BadRequest("File quá 5MB.");
-        var ext = Path.GetExtension(file.FileName);
-        if (!DuoiAnhChoPhep.Contains(ext)) return BadRequest("Chỉ nhận file ảnh (PNG, JPG, WEBP).");
+        if (await ImageFiles.ExtensionAsync(file) is not string ext) return BadRequest(ImageFiles.Invalid);
 
         var webRoot = string.IsNullOrWhiteSpace(_env.WebRootPath)
             ? Path.Combine(_env.ContentRootPath, "wwwroot")

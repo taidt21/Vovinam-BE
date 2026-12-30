@@ -64,6 +64,9 @@ public class BanThuKyAccountsController : ControllerBase
         var account = await _db.BanThuKyAccounts.FindAsync(id);
         if (account is null) return NotFound();
 
+        if (!string.IsNullOrWhiteSpace(dto.PasswordMoi) && dto.PasswordMoi.Length < BanThuKyAccountCreateDto.MinPassword)
+            return BadRequest(BanThuKyAccountCreateDto.ShortPassword);
+
         var before = AccountSessions.Stamp(account);
         account.TenHienThi = dto.TenHienThi;
         account.CourtId = dto.CourtId;

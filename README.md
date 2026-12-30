@@ -4,7 +4,7 @@ Máy chủ của phần mềm tổ chức và chấm điểm giải Vovinam. Má
 
 ## Tổng quan
 
-Phần mềm chạy trên một máy Windows đặt tại nơi thi đấu, không cần Internet. Các máy khác kết nối cùng mạng LAN và chỉ cần trình duyệt.
+Phần mềm chạy trên một máy Windows đặt tại nơi thi đấu, không cần Internet. Các máy khác kết nối cùng mạng LAN và chỉ cần trình duyệt. Nếu máy chủ có thêm Internet, ví dụ từ điện thoại phát 4G, phần mềm tự đưa kết quả lên web Vector Sport sau mỗi trận để các đoàn theo dõi.
 
 ```mermaid
 flowchart LR
@@ -13,6 +13,7 @@ flowchart LR
     GD["Điện thoại giám định"] --> S
     S["Máy chủ, cổng 2004"] --> TV["Màn hình công khai"]
     S --> DB[("Firebird<br/>vovinam.fdb")]
+    S -. "khi có Internet" .-> W["Trang kết quả trên web"]
 ```
 
 Quy trình một giải:
@@ -21,7 +22,7 @@ Quy trình một giải:
 2. **Đăng ký:** nhập đoàn, vận động viên và cán bộ đoàn bằng tay hoặc từ Excel. Cổng đăng ký WordPress là hệ thống riêng, xuất ra một tệp Excel có đủ nội dung thi, đoàn, vận động viên và cán bộ đoàn. Nhập tệp này khi máy chủ còn Internet để tải được ảnh.
 3. **Bốc thăm:** tạo sơ đồ đối kháng và thứ tự thi quyền.
 4. **Thi đấu:** Bàn thư ký điều hành sân, giám định chấm bằng điện thoại, khán giả xem trên màn hình công khai.
-5. **Kết quả:** xếp hạng, tổng sắp huy chương, xuất Word và PDF.
+5. **Kết quả:** xếp hạng, tổng sắp huy chương, xuất Word và PDF, tự đưa lên web nếu đã kết nối.
 
 ### Hai thể thức thi
 
@@ -95,10 +96,10 @@ Một số API đọc không yêu cầu đăng nhập, vì vậy chỉ dùng ph�
 
 | Thư mục | Nội dung |
 |---|---|
-| `Features` | API và nghiệp vụ, chia theo chức năng: tài khoản, giải, đăng ký, đối kháng, quyền, trọng tài, kết quả, màn hình |
+| `Features` | API và nghiệp vụ, chia theo chức năng: tài khoản, giải, đăng ký, đối kháng, quyền, trọng tài, kết quả, kết quả trên web, màn hình |
 | `Realtime` | Kênh SignalR `/hubs/match`, trạng thái sân, đồng hồ và bấm điểm |
 | `Infrastructure` | Khởi động, đăng nhập, cơ sở dữ liệu, sao lưu, nhật ký |
 | `Data`, `Models` | DbContext và các bảng dữ liệu |
 | `scripts` | Chuẩn bị Firebird và đóng gói |
 
-Quy tắc chấm điểm, sao lưu, phục hồi, nâng cấp cơ sở dữ liệu và xử lý sự cố đóng gói: xem [Ghi chú kỹ thuật và vận hành](docs/ky-thuat-va-van-hanh.md).
+Quy tắc chấm điểm, đưa kết quả lên web, sao lưu, phục hồi, nâng cấp cơ sở dữ liệu và xử lý sự cố đóng gói: xem [Ghi chú kỹ thuật và vận hành](docs/ky-thuat-va-van-hanh.md).

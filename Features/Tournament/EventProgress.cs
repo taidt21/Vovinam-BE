@@ -40,10 +40,25 @@ internal static class EventProgress
             ? await query.Select(r => r.Athlete!.TeamId).Distinct().ToListAsync()
             : await query.Select(r => r.AthleteId).ToListAsync();
         var requested = entrants.ToList();
-        if (requested.Count == registered.Count && registered.ToHashSet().SetEquals(requested)) return null;
+        if (requested.Count == registered.Count && registered.ToHashSet().SetEquals(requested))
+            return team ? await db.TeamSizeErrorAsync(eventId) : null;
         var unit = team ? "đội" : "VĐV";
         return $"Danh sách bốc thăm không khớp đăng ký ({requested.Count}/{registered.Count} {unit}). " +
             "Hãy tải lại trang để kiểm tra danh sách trước khi bốc thăm.";
+    }
+
+    // Đội thiếu hoặc thừa người thì chưa được bốc thăm. Nội dung chưa đặt số người thì không giới hạn.
+    private static async Task<string?> TeamSizeErrorAsync(this ApplicationDbContext db, Guid eventId)
+    {
+        var e = await db.Events.FindAsync(eventId);
+        if (e == null || e.SoNguoiToiThieu == null && e.SoNguoiToiDa == null) return null;
+        var sizes = await db.Registrations.Where(r => r.EventId == eventId)
+            .GroupBy(r => new { r.Athlete!.TeamId, r.Athlete.Team!.Ten })
+            .Select(g => new { g.Key.Ten, Count = g.Count() }).ToListAsync();
+        var wrong = sizes.Where(t => t.Count < e.SoNguoiToiThieu || t.Count > e.SoNguoiToiDa)
+            .OrderBy(t => t.Ten, StringComparer.CurrentCultureIgnoreCase).Select(t => $"{t.Ten} có {t.Count} người").ToList();
+        return wrong.Count == 0 ? null
+            : $"Chưa thể bốc thăm: mỗi đội cần {EventRules.SizeText(e)}, nhưng {string.Join(", ", wrong)}. Hãy sửa danh sách đăng ký trước.";
     }
 
     // Trả về câu báo lỗi nếu có nội dung đã bốc thăm trong danh sách.

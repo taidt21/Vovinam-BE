@@ -25,7 +25,7 @@ public class QuyenJudgeScoreUpsertDto
     public Guid? TeamId { get; set; }
     public string GiamKhaoId { get; set; } = string.Empty;
     public string TenGiamKhao { get; set; } = string.Empty;
-    [Range(typeof(decimal), "0", "100")] public decimal Diem { get; set; }
+    [Range(typeof(decimal), "0", "100", ErrorMessage = "Điểm phải từ 0 đến 100.")] public decimal Diem { get; set; }
     public string? ChiTietJson { get; set; }
 }
 

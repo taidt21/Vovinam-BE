@@ -31,12 +31,17 @@ public partial class ExcelRegistrationImportService
         }
 
         var inFile = new HashSet<Guid>();
+        var firstRow = new Dictionary<string, int>();
         foreach (var row in ws.RowsUsed().Skip(1))
         {
             var name = CellText(row, nameColumn);
             if (name.Length == 0) continue;
 
             var key = Identity(name);
+            // Hai câu lạc bộ khác nhau có thể trùng tên. Gộp lại là lẫn VĐV và huy chương, nên dừng để người nhập phân biệt.
+            if (!fromAthletes && !firstRow.TryAdd(key, row.RowNumber()))
+                throw new InvalidDataException($"Sheet {ws.Name}: đơn vị \"{name}\" ở dòng {row.RowNumber()} trùng tên với dòng {firstRow[key]}. "
+                    + "Nếu là hai đơn vị khác nhau, hãy đổi tên một đơn vị ở cả sheet Đơn vị, VĐV và Trưởng đoàn - HLV. Nếu là một, hãy xóa dòng thừa.");
             var created = !teams.TryGetValue(key, out var team);
             if (team is null)
             {
@@ -45,8 +50,6 @@ public partial class ExcelRegistrationImportService
                 _result.DonViMoi++;
             }
             if (inFile.Add(team.Id)) _result.DonVi++;
-            else if (!fromAthletes)
-                _result.DonViTrung.Add($"{name} (dòng {row.RowNumber()})");
 
             if (created || _updateExisting || string.IsNullOrEmpty(team.LogoUrl))
             {

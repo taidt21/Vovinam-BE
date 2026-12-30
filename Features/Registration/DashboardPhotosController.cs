@@ -24,12 +24,7 @@ public class DashboardPhotosController(ApplicationDbContext db, IWebHostEnvironm
         if (file == null || file.Length == 0 || file.Length > MaxBytes)
             return BadRequest("Chọn ảnh JPG, PNG hoặc WebP, tối đa 5 MB.");
 
-        await using var source = file.OpenReadStream();
-        var header = new byte[12];
-        if (await source.ReadAtLeastAsync(header, header.Length, throwOnEndOfStream: false) < header.Length)
-            return BadRequest("Tệp ảnh không hợp lệ.");
-        var extension = Extension(header);
-        if (extension == null) return BadRequest("Định dạng ảnh không hợp lệ. Chọn JPG, PNG hoặc WebP.");
+        if (await ImageFiles.ExtensionAsync(file) is not string extension) return BadRequest(ImageFiles.Invalid);
 
         var root = string.IsNullOrWhiteSpace(env.WebRootPath) ? Path.Combine(env.ContentRootPath, "wwwroot") : env.WebRootPath;
         var dir = Path.Combine(root, "uploads", folder);
@@ -42,8 +37,7 @@ public class DashboardPhotosController(ApplicationDbContext db, IWebHostEnvironm
         {
             await using (var output = System.IO.File.Create(Path.Combine(dir, name)))
             {
-                await output.WriteAsync(header);
-                await source.CopyToAsync(output, HttpContext.RequestAborted);
+                await file.CopyToAsync(output, HttpContext.RequestAborted);
             }
 
             await using var tx = await db.Database.BeginTransactionAsync();
@@ -78,13 +72,5 @@ public class DashboardPhotosController(ApplicationDbContext db, IWebHostEnvironm
         try { await hub.Clients.All.SendAsync(folder == "teams" ? "TeamsChanged" : "AthletesChanged"); }
         catch (Exception ex) { logger.LogWarning(ex, "Đã lưu ảnh nhưng chưa gửi được thông báo cập nhật."); }
         return Ok(new { path });
-    }
-
-    private static string? Extension(byte[] header)
-    {
-        if (header[0] == 0xff && header[1] == 0xd8 && header[2] == 0xff) return ".jpg";
-        if (header.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })) return ".png";
-        if (header.AsSpan(0, 4).SequenceEqual("RIFF"u8) && header.AsSpan(8, 4).SequenceEqual("WEBP"u8)) return ".webp";
-        return null;
     }
 }

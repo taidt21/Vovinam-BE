@@ -7,6 +7,7 @@ using VovinamApi.Data;
 using VovinamApi.DTOs;
 using VovinamApi.Hubs;
 using VovinamApi.Models;
+using VovinamApi.Services;
 using VovinamApi.Services.Results;
 using static VovinamApi.Services.Results.StandingsCalculator;
 
@@ -38,7 +39,7 @@ public class QuyenResultsController : ControllerBase
             .Select(e => new EventInfo(e.Id, e.Loai, e.NhomTuoi)).ToListAsync(ct);
         var matches = await _db.Matches.AsNoTracking().Where(m => eventId == null || m.EventId == eventId)
             .ToListAsync(ct);
-        var data = await ReadQuyen(eventId, ct);
+        var data = await _db.ReadQuyenAsync(eventId, ct);
         var teams = await _db.Athletes.AsNoTracking().ToDictionaryAsync(a => a.Id, a => a.TeamId, ct);
         await read.CommitAsync(ct);
 
@@ -56,28 +57,16 @@ public class QuyenResultsController : ControllerBase
         return Ok(new { matches = matches.Select(ResultMappings.ToDto), orders, turns, scores, doiKhang, quyen, medalTally });
     }
 
-    private async Task<QuyenData> ReadQuyen(Guid? eventId, CancellationToken ct)
-    {
-        var orders = await _db.PerformanceOrders.AsNoTracking().Where(o => eventId == null || o.EventId == eventId)
-            .ToListAsync(ct);
-        var turns = await _db.QuyenLuotHoanThanhs.AsNoTracking().Where(t => eventId == null || t.EventId == eventId)
-            .ToListAsync(ct);
-        var locked = await _db.QuyenJudgeScores.AsNoTracking().Where(s => (eventId == null || s.EventId == eventId)
-            && _db.QuyenScoreLocks.Any(l => l.EventId == s.EventId && l.AthleteId == s.AthleteId && l.TeamId == s.TeamId))
-            .ToListAsync(ct);
-        return new(orders, turns, ResultMappings.LatestScores(locked).ToList());
-    }
-
     public record TieDecision(string Signature, Guid[] OrderIds);
 
     [Authorize(Roles = "Admin,BanThuKy")]
     [HttpPost("{eventId:guid}/tie-break")]
     public async Task<IActionResult> DecideTie(Guid eventId, TieDecision decision,
-        [FromServices] IHubContext<MatchHub> hub, CancellationToken ct)
+        [FromServices] IHubContext<MatchHub> hub, [FromServices] LiveCourtStateStore store, CancellationToken ct)
     {
         await using var tx = await _db.BeginCompetitionChangeAsync(ct);
         var settings = await _db.Tournaments.AsNoTracking().OrderBy(t => t.Id).FirstOrDefaultAsync(ct) ?? new Tournament();
-        var data = await ReadQuyen(eventId, ct);
+        var data = await _db.ReadQuyenAsync(eventId, ct);
         var tie = data.Rankings(settings.ChoPhepDongHangBaQuyen).GetValueOrDefault(eventId)?.Ties
             .SingleOrDefault(t => t.Signature == decision.Signature);
         if (tie == null) return Conflict("Kết quả đã thay đổi. Hãy tải lại bảng xếp hạng.");
@@ -93,6 +82,9 @@ public class QuyenResultsController : ControllerBase
         }
         await _db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        // Bảng tổng kết đang chiếu có thể còn thứ hạng cũ.
+        foreach (var (courtId, revision) in store.ClearSummariesForEvent(eventId))
+            await hub.Clients.Group(MatchHub.GroupName(courtId)).SendAsync("EventSummaryCleared", courtId, revision);
         await hub.Clients.All.SendAsync("QuyenTurnsChanged");
         return NoContent();
     }

@@ -22,10 +22,6 @@ public class CanBoDoanController : ControllerBase
     // khác tham số folder truyền vào.
     private const string ThuMucAnh = "can-bo-doan";
 
-    private static readonly HashSet<string> DuoiAnhChoPhep = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".png", ".jpg", ".jpeg", ".webp",
-    };
     private const long AnhKichThuocToiDaByte = 5 * 1024 * 1024;
 
     public CanBoDoanController(ApplicationDbContext db, IWebHostEnvironment env, AthleteImageService anhService)
@@ -47,15 +43,7 @@ public class CanBoDoanController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<CanBoDoanDto>> Create(CanBoDoanUpsertDto dto)
     {
-        if (string.IsNullOrWhiteSpace(dto.HoTen))
-        {
-            return BadRequest("Thiếu họ tên.");
-        }
-        var team = await _db.Teams.FindAsync(dto.TeamId);
-        if (team is null)
-        {
-            return BadRequest("Không tìm thấy đơn vị.");
-        }
+        if (await ErrorAsync(dto) is string error) return BadRequest(error);
 
         var canBo = new CanBoDoan
         {
@@ -67,9 +55,15 @@ public class CanBoDoanController : ControllerBase
         _db.CanBoDoans.Add(canBo);
         await _db.SaveChangesAsync();
 
-        canBo.Team = team;
+        canBo.Team = await _db.Teams.FindAsync(dto.TeamId);
         return CreatedAtAction(nameof(GetAll), ToDto(canBo));
     }
+
+    private async Task<string?> ErrorAsync(CanBoDoanUpsertDto dto) =>
+        string.IsNullOrWhiteSpace(dto.HoTen) ? "Thiếu họ tên."
+        : string.IsNullOrWhiteSpace(dto.VaiTro) ? "Hãy chọn vai trò."
+        : !await _db.Teams.AnyAsync(t => t.Id == dto.TeamId) ? "Không tìm thấy đơn vị. Đơn vị có thể vừa bị xóa ở máy khác."
+        : null;
 
     [Authorize(Roles = "Admin,BanThuKy")]
     [HttpPut("{id}")]
@@ -77,6 +71,7 @@ public class CanBoDoanController : ControllerBase
     {
         var canBo = await _db.CanBoDoans.FirstOrDefaultAsync(c => c.Id == id);
         if (canBo is null) return NotFound();
+        if (await ErrorAsync(dto) is string error) return BadRequest(error);
 
         canBo.HoTen = dto.HoTen;
         canBo.VaiTro = dto.VaiTro;
@@ -98,8 +93,7 @@ public class CanBoDoanController : ControllerBase
 
         if (file == null || file.Length == 0) return BadRequest("Chưa chọn file.");
         if (file.Length > AnhKichThuocToiDaByte) return BadRequest("File quá 5MB.");
-        var ext = Path.GetExtension(file.FileName);
-        if (!DuoiAnhChoPhep.Contains(ext)) return BadRequest("Chỉ nhận file ảnh (PNG, JPG, WEBP).");
+        if (await ImageFiles.ExtensionAsync(file) is not string ext) return BadRequest(ImageFiles.Invalid);
 
         var webRoot = string.IsNullOrWhiteSpace(_env.WebRootPath)
             ? Path.Combine(_env.ContentRootPath, "wwwroot")

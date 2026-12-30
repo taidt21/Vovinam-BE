@@ -84,6 +84,7 @@ public partial class LiveCourtStateStore
         return new
         {
             pressStorageDelayed = Presses.IsDelayed(courtId),
+            pressBroken = Presses.HasBroken(courtId),
             matchState = s.MatchState,
             quyenState = s.QuyenState,
             eventSummary,

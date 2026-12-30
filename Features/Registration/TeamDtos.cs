@@ -12,6 +12,6 @@ public class TeamDto
 
 public class TeamUpsertDto
 {
-    [Required] public string Ten { get; set; } = string.Empty;
+    [Required(ErrorMessage = "Hãy nhập tên đơn vị.")] public string Ten { get; set; } = string.Empty;
     public string? LogoUrl { get; set; }
 }

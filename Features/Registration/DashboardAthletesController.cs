@@ -91,14 +91,22 @@ public class DashboardAthletesController : ControllerBase
                 : athlete.TeamId != dto.TeamId ? "Không thể chuyển đoàn" : "Không thể đổi nội dung đăng ký";
             if (changed.Count > 0 && await _db.DrawnErrorAsync(changed, action) is string drawn)
                 return Conflict(drawn);
-            if (wanted.Count > 0 && await _db.Events.CountAsync(e => wanted.Contains(e.Id)) != wanted.Count)
+            var events = await _db.Events.Where(e => wanted.Contains(e.Id)).ToListAsync();
+            if (events.Count != wanted.Count)
                 return Conflict("Nội dung đăng ký đã thay đổi. Hãy tải lại danh sách.");
+            // Cùng quy tắc với nhập Excel. Chỉ sửa tên hoặc ảnh thì không xét lại các nội dung đã đăng ký từ trước.
+            var gender = dto.GioiTinh == "nam" ? GioiTinh.Nam : GioiTinh.Nu;
+            var sameProfile = id != null && athlete.GioiTinh == gender && athlete.NhomTuoi == dto.NhomTuoi;
+            var wrong = events.Where(e => !(sameProfile && current.Contains(e.Id)) && !EventRules.IsOpen(e, gender, dto.NhomTuoi))
+                .Select(EventNames.Full).Order().ToList();
+            if (wrong.Count > 0)
+                return BadRequest($"Không đúng giới tính hoặc nhóm tuổi của VĐV: {string.Join(", ", wrong)}.");
 
             oldImage = athlete.AnhDaiDien;
             athlete.TeamId = dto.TeamId;
             athlete.HoTen = dto.HoTen;
             athlete.NamSinh = dto.NamSinh;
-            athlete.GioiTinh = dto.GioiTinh == "nam" ? GioiTinh.Nam : GioiTinh.Nu;
+            athlete.GioiTinh = gender;
             athlete.NhomTuoi = dto.NhomTuoi;
             athlete.AnhDaiDien = remote ? downloaded ?? oldImage : requested;
             if (id == null) _db.Athletes.Add(athlete);

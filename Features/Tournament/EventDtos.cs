@@ -25,8 +25,8 @@ public class EventDto
 public class EventUpsertDto
 {
     public string? Ten { get; set; }
-    [Required] public string Loai { get; set; } = string.Empty;
-    [Required] public string GioiTinh { get; set; } = string.Empty;
+    [Required(ErrorMessage = "Hãy chọn loại nội dung.")] public string Loai { get; set; } = string.Empty;
+    [Required(ErrorMessage = "Hãy chọn giới tính.")] public string GioiTinh { get; set; } = string.Empty;
     public string HinhThucThi { get; set; } = "ca_nhan";
     public int NhomTuoi { get; set; }
     public string KieuHangCan { get; set; } = "dung";

@@ -86,7 +86,7 @@ public partial class ExcelRegistrationImportService
             var current = athlete?.Registrations.Select(r => r.EventId).ToHashSet() ?? [];
             // Ô trống không phải lệnh hủy đăng ký. Chỉ bỏ nội dung không còn hợp với giới tính, nhóm tuổi mới.
             if (item.Names.Count == 0)
-                wanted.UnionWith(events.Where(e => current.Contains(e.Id) && (!newProfile || IsOpen(e, gender, age))).Select(e => e.Id));
+                wanted.UnionWith(events.Where(e => current.Contains(e.Id) && (!newProfile || EventRules.IsOpen(e, gender, age))).Select(e => e.Id));
             var added = events.Where(e => wanted.Contains(e.Id) && !current.Contains(e.Id)).ToList();
             var removed = events.Where(e => current.Contains(e.Id) && !wanted.Contains(e.Id)).ToList();
             // Người đã có mà không chọn cập nhật thì chỉ lấy ảnh còn thiếu.
@@ -162,12 +162,6 @@ public partial class ExcelRegistrationImportService
 
     private static string GenderText(GioiTinh gender) => gender == GioiTinh.Nam ? "Nam" : "Nữ";
 
-    private static bool IsOpen(CompetitionEvent e, GioiTinh gender) => e.GioiTinh == GioiTinhNoiDung.HonHop
-        || e.GioiTinh == (gender == GioiTinh.Nam ? GioiTinhNoiDung.Nam : GioiTinhNoiDung.Nu);
-
-    private static bool IsOpen(CompetitionEvent e, GioiTinh gender, int age) =>
-        IsOpen(e, gender) && (e.NhomTuoi == age || e.NhomTuoi == 0);
-
     // Tìm nội dung theo tên ngắn hoặc tên đầy đủ, chỉ trong các nội dung mà VĐV được thi.
     private sealed class EventCatalog(List<CompetitionEvent> events)
     {
@@ -178,7 +172,7 @@ public partial class ExcelRegistrationImportService
         public CompetitionEvent? Find(string name, GioiTinh gender, int age, out string error)
         {
             var named = _byName[EventKey(name)].ToList();
-            var open = named.Where(e => IsOpen(e, gender)).ToList();
+            var open = named.Where(e => EventRules.IsOpen(e, gender)).ToList();
             // Nội dung của đúng nhóm tuổi được ưu tiên hơn nội dung mở cho mọi nhóm tuổi.
             var matches = open.Where(e => e.NhomTuoi == age).ToList();
             if (matches.Count == 0) matches = open.Where(e => e.NhomTuoi == 0).ToList();

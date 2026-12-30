@@ -44,24 +44,24 @@ public class TournamentController : ControllerBase
     {
         await using var tx = await _db.BeginCompetitionChangeAsync();
         var t = await FindOrAddTournament();
-        if (dto.SoSan < t.SoSan)
+        if (dto.SoSan is int courtCount && courtCount < t.SoSan)
         {
             var busy = await _db.Matches.Where(m => m.CourtId != null && m.TrangThai == "dang_thi")
                 .Select(m => m.CourtId!).Union(_db.QuyenLiveSnapshots.Select(q => q.CourtId)).ToListAsync();
-            var removed = Enumerable.Range(dto.SoSan + 1, t.SoSan - dto.SoSan)
+            var removed = Enumerable.Range(courtCount + 1, t.SoSan - courtCount)
                 .Where(n => busy.Contains($"c{n}")).ToList();
             if (removed.Count > 0)
                 return Conflict($"Không thể giảm số sân. Hãy hoàn tất hoặc trả lượt đang mở ở sân {string.Join(", ", removed)} trước.");
         }
-        t.Ten = dto.Ten;
-        t.SoSan = dto.SoSan;
-        t.ChoPhepHiepPhu = dto.ChoPhepHiepPhu;
-        t.HeSoVang = dto.HeSoVang;
-        t.HeSoBac = dto.HeSoBac;
-        t.HeSoDong = dto.HeSoDong;
-        t.ChoPhepDongHangBaQuyen = dto.ChoPhepDongHangBaQuyen;
-        t.CuaSoDongThuanGiay = dto.CuaSoDongThuanGiay;
-        t.TieuDeThe = dto.TieuDeThe;
+        t.Ten = dto.Ten ?? t.Ten;
+        t.SoSan = dto.SoSan ?? t.SoSan;
+        t.ChoPhepHiepPhu = dto.ChoPhepHiepPhu ?? t.ChoPhepHiepPhu;
+        t.HeSoVang = dto.HeSoVang ?? t.HeSoVang;
+        t.HeSoBac = dto.HeSoBac ?? t.HeSoBac;
+        t.HeSoDong = dto.HeSoDong ?? t.HeSoDong;
+        t.ChoPhepDongHangBaQuyen = dto.ChoPhepDongHangBaQuyen ?? t.ChoPhepDongHangBaQuyen;
+        t.CuaSoDongThuanGiay = dto.CuaSoDongThuanGiay ?? t.CuaSoDongThuanGiay;
+        t.TieuDeThe = dto.TieuDeThe ?? t.TieuDeThe;
         await courts.Rules.SaveTournamentAsync(_db, tx, t);
         // Trang Bàn thư ký chỉ tải Tournament đúng 1 lần lúc mở — nếu tab
         // đó đã mở sẵn từ trước lúc BTC đổi cài đặt (VD tích "cho phép

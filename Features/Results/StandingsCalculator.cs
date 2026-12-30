@@ -39,7 +39,7 @@ internal static class StandingsCalculator
                 if (medals == null) continue;
                 doiKhang[ev.Id] = medals;
                 Award(medals.Vang, null, 1);
-                Award(medals.Bac, null, 2);
+                foreach (var id in medals.Bac) Award(id, null, 2);
                 foreach (var id in medals.Dong) Award(id, null, 3);
                 continue;
             }
@@ -57,20 +57,25 @@ internal static class StandingsCalculator
         return (doiKhang, quyen, medalTally);
     }
 
-    internal record Medals(Guid Vang, Guid Bac, Guid[] Dong);
+    // Trận mà cả hai VĐV cùng bị loại không có người thắng. Cả hai dừng ở trận đó và xếp hạng như người thua
+    // của trận: chung kết thì cùng hạng nhì, bán kết thì cùng hạng ba. Suất trống không có huy chương.
+    internal record Medals(Guid? Vang, Guid[] Bac, Guid[] Dong);
     private static Medals? CombatMedals(IEnumerable<Match> matches)
     {
-        static Guid? Other(Match m) => m.AthleteRedId == m.NguoiThangId ? m.AthleteBlueId : m.AthleteRedId;
+        static IEnumerable<Guid> Losers(Match m) =>
+            new[] { m.AthleteRedId, m.AthleteBlueId }.OfType<Guid>().Where(id => id != m.NguoiThangId);
         var bracket = matches.ToDictionary(m => m.Id);
         var finals = bracket.Values.Where(m => m.NextMatchId == null).ToList();
         if (finals.Count != 1) return null;
         var final = finals[0];
-        if (final.NguoiThangId is not Guid winner || Other(final) is not Guid silver) return null;
         foreach (var m in bracket.Values)
         {
-            if (m.TrangThai != "da_hoan_thanh" || m.NguoiThangId is not Guid id ||
-                (m.AthleteRedId != id && m.AthleteBlueId != id) || m.AthleteRedId == m.AthleteBlueId)
-                return null;
+            var id = m.NguoiThangId;
+            var full = m.AthleteRedId.HasValue && m.AthleteBlueId.HasValue;
+            var result = !full ? m.LyDoKetThuc == BracketAdvance.NoOpponent && id == (m.AthleteRedId ?? m.AthleteBlueId)
+                : m.AthleteRedId != m.AthleteBlueId && m.LyDoKetThuc != BracketAdvance.NoOpponent
+                    && (id == null ? m.LyDoKetThuc == BracketAdvance.BothOut : id == m.AthleteRedId || id == m.AthleteBlueId);
+            if (m.TrangThai != "da_hoan_thanh" || !result) return null;
             if (m.NextMatchId is not Guid target) continue;
             if (!bracket.TryGetValue(target, out var next)) return null;
             var valid = m.NextMatchSlot switch
@@ -82,10 +87,11 @@ internal static class StandingsCalculator
             };
             if (!valid) return null;
         }
-        var bronze = matches.Where(m => m.NextMatchId == final.Id && m.TrangThai == "da_hoan_thanh"
-            && m.NguoiThangId.HasValue).Select(Other).OfType<Guid>().ToArray();
-        if (bronze.Append(winner).Append(silver).Distinct().Count() != bronze.Length + 2) return null;
-        return new(winner, silver, bronze);
+        Guid[] silver = [.. Losers(final)];
+        Guid[] bronze = [.. matches.Where(m => m.NextMatchId == final.Id).SelectMany(Losers)];
+        Guid?[] all = [final.NguoiThangId, .. silver, .. bronze];
+        if (all.Distinct().Count() != all.Length) return null;
+        return new(final.NguoiThangId, silver, bronze);
     }
 
     internal record QuyenData(List<PerformanceOrder> Orders, List<QuyenLuotHoanThanh> Turns, List<QuyenJudgeScoreDto> Scores)
@@ -105,9 +111,13 @@ internal static class StandingsCalculator
 
     private record Turn(PerformanceOrder Order, QuyenLuotHoanThanh? Done, QuyenJudgeScoreDto[] Scores);
     internal record Row(Guid? AthleteId, Guid? TeamId, decimal Diem, int Hang, int? HuyChuong);
-    internal record Tie(string Signature, int FirstPlace, decimal Diem, Guid[] OrderIds);
+    // DaPhanHang: BTC đã xếp hạng nhóm này, OrderIds theo đúng thứ hạng đã chọn. Vẫn trả về để sửa được khi chọn nhầm.
+    internal record Tie(string Signature, int FirstPlace, decimal Diem, bool DaPhanHang, Guid[] OrderIds);
     internal record RankingResult(bool HoanThanh, bool ChoPhanHang, Row[] Ranking, List<Tie> Ties);
     private static readonly RankingResult Pending = new(false, false, [], []);
+
+    // 5 phiếu xếp từ thấp đến cao: bỏ phiếu thấp nhất và cao nhất, cộng 3 phiếu giữa.
+    internal static decimal Total(decimal[] sorted) => sorted[1] + sorted[2] + sorted[3];
 
     private static RankingResult Rank(IEnumerable<Turn> entries, bool twoBronzes)
     {
@@ -119,7 +129,7 @@ internal static class StandingsCalculator
             if (reason is "quen_bai" or "dung_bai" or "roi_vu_khi" or "chan_thuong" or "loi_may") continue;
             if (reason != "hoan_thanh" || item.Scores.Length != 5) return Pending;
             var p = item.Scores.Select(s => s.Diem).Order().ToArray();
-            scored.Add((item, p[1] + p[2] + p[3], p[4]));
+            scored.Add((item, Total(p), p[4]));
         }
 
         var ties = new List<Tie>();
@@ -142,8 +152,9 @@ internal static class StandingsCalculator
                 });
                 var signature = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(evidence));
                 items.Sort((x, y) => Nullable.Compare(x.Order.TiePlace, y.Order.TiePlace));
-                if (items.Where((x, i) => x.Order.TieSignature != signature || x.Order.TiePlace != start + i).Any())
-                    ties.Add(new(signature, start, group.Key.Total, group.Select(x => x.Entry.Order.Id).ToArray()));
+                var decided = items.Select((x, i) => x.Order.TieSignature == signature && x.Order.TiePlace == start + i).All(ok => ok);
+                ties.Add(new(signature, start, group.Key.Total, decided,
+                    (decided ? items : group.Select(x => x.Entry)).Select(x => x.Order.Id).ToArray()));
             }
             foreach (var item in items)
             {
@@ -151,6 +162,6 @@ internal static class StandingsCalculator
                 rows.Add(new(item.Order.AthleteId, item.Order.TeamId, group.Key.Total, place, Medal(place)));
             }
         }
-        return ties.Count > 0 ? new(false, true, [], ties) : new(true, false, rows.ToArray(), []);
+        return ties.Any(t => !t.DaPhanHang) ? new(false, true, [], ties) : new(true, false, rows.ToArray(), ties);
     }
 }
