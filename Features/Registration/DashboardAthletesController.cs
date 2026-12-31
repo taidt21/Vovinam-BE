@@ -101,6 +101,9 @@ public class DashboardAthletesController : ControllerBase
                 .Select(EventNames.Full).Order().ToList();
             if (wrong.Count > 0)
                 return BadRequest($"Không đúng giới tính hoặc nhóm tuổi của VĐV: {string.Join(", ", wrong)}.");
+            if (events.Any(e => e.Loai == LoaiNoiDung.DoiKhang && !current.Contains(e.Id))
+                && EventRules.OneFightError(events) is string fights)
+                return BadRequest(fights);
 
             oldImage = athlete.AnhDaiDien;
             athlete.TeamId = dto.TeamId;

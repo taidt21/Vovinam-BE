@@ -30,6 +30,8 @@ public partial class MatchesController
         var entrants = matches.SelectMany(m => new[] { m.AthleteRedId, m.AthleteBlueId }).OfType<Guid>();
         if (matches.Count > 0 && await _db.DrawRosterErrorAsync(eventId, false, entrants) is string rosterError)
             return Conflict(rosterError);
+        if (matches.Count > 0 && await _db.ManyFightsAsync(eventId) is { Count: > 0 } many)
+            return Conflict($"Chưa thể bốc thăm: mỗi VĐV chỉ được thi 1 nội dung đối kháng, nhưng {string.Join(", ", many)} còn đăng ký hạng cân khác. Hãy sửa danh sách đăng ký trước.");
         var old = await _db.Matches.Where(m => m.EventId == eventId).ToListAsync();
         _db.Matches.RemoveRange(old);
 

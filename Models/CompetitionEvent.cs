@@ -26,12 +26,12 @@ public enum KieuHangCan
     Tren,
 }
 
-// Mỗi thông tin một cột, không lặp lại trong tên. Tên để hiển thị do EventNames ghép từ các cột.
+// Mỗi thông tin một cột. Tên để hiển thị lấy qua EventNames.
 public class CompetitionEvent
 {
     public Guid Id { get; set; }
 
-    // Chỉ tên bài quyền, VD "Long hổ quyền". Đối kháng để trống vì đã xác định bằng giới tính và hạng cân.
+    // Tên quyền đúng như ban tổ chức ghi, VD "Đơn luyện Long hổ quyền Nữ". Đối kháng để trống vì đã xác định bằng giới tính và hạng cân.
     public string Ten { get; set; } = string.Empty;
     public LoaiNoiDung Loai { get; set; }
     public GioiTinhNoiDung GioiTinh { get; set; } // hỗn hợp chỉ có ở quyền đồng đội
@@ -45,7 +45,8 @@ public class CompetitionEvent
 
     public int? ThoiGianBaiGiay { get; set; } // chỉ quyền, trống là không giới hạn
 
-    // Chỉ quyền đồng đội, trống là chưa đặt.
+    // Chỉ quyền đồng đội, trống là chưa đặt. Số người mỗi đội là cố định nên hai cột luôn bằng nhau,
+    // giữ hai cột vì dữ liệu cũ và tệp Excel từ web có đủ hai cột.
     public int? SoNguoiToiThieu { get; set; }
     public int? SoNguoiToiDa { get; set; }
 

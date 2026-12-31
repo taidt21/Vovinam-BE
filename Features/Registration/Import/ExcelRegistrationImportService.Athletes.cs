@@ -72,6 +72,7 @@ public partial class ExcelRegistrationImportService
             foreach (var name in item.Names)
                 if (catalog.Find(name, gender, age, out var error) is CompetitionEvent e) wanted.Add(e.Id);
                 else errors.Add(error);
+            if (EventRules.OneFightError(events.Where(e => wanted.Contains(e.Id))) is string fights) errors.Add(fights);
             if (errors.Count > 0)
             {
                 Report(ImportStatus.Error, string.Join(" ", errors));
@@ -162,26 +163,38 @@ public partial class ExcelRegistrationImportService
 
     private static string GenderText(GioiTinh gender) => gender == GioiTinh.Nam ? "Nam" : "Nữ";
 
-    // Tìm nội dung theo tên ngắn hoặc tên đầy đủ, chỉ trong các nội dung mà VĐV được thi.
+    // Tìm nội dung theo tên, chỉ trong các nội dung mà VĐV được thi.
     private sealed class EventCatalog(List<CompetitionEvent> events)
     {
-        private readonly ILookup<string, CompetitionEvent> _byName = events
-            .SelectMany(e => new[] { EventNames.Short(e), EventNames.Full(e) }.Select(EventKey).Distinct().Select(key => (key, e)))
-            .ToLookup(x => x.key, x => x.e);
+        // Đúng tên đang dùng được ưu tiên. Sau đó mới tới tên trong tệp của bản web trước, rồi tên bài.
+        private readonly ILookup<string, CompetitionEvent>[] _byName =
+        [
+            Names(events, EventNames.Short, EventNames.Full),
+            Names(events, EventNames.OldShort, EventNames.Composed),
+            Names(events, e => EventNames.Base(EventNames.Full(e))),
+        ];
+
+        private static ILookup<string, CompetitionEvent> Names(List<CompetitionEvent> events, params Func<CompetitionEvent, string>[] names) =>
+            events.SelectMany(e => names.Select(name => EventKey(name(e))).Distinct().Select(key => (key, e))).ToLookup(x => x.key, x => x.e);
 
         public CompetitionEvent? Find(string name, GioiTinh gender, int age, out string error)
         {
-            var named = _byName[EventKey(name)].ToList();
-            var open = named.Where(e => EventRules.IsOpen(e, gender)).ToList();
-            // Nội dung của đúng nhóm tuổi được ưu tiên hơn nội dung mở cho mọi nhóm tuổi.
-            var matches = open.Where(e => e.NhomTuoi == age).ToList();
-            if (matches.Count == 0) matches = open.Where(e => e.NhomTuoi == 0).ToList();
+            var key = EventKey(name);
+            var matches = new List<CompetitionEvent>();
+            foreach (var names in _byName)
+            {
+                var open = names[key].Where(e => EventRules.IsOpen(e, gender)).ToList();
+                // Nội dung của đúng nhóm tuổi được ưu tiên hơn nội dung mở cho mọi nhóm tuổi.
+                matches = open.Where(e => e.NhomTuoi == age).ToList();
+                if (matches.Count == 0) matches = open.Where(e => e.NhomTuoi == 0).ToList();
+                if (matches.Count > 0) break;
+            }
 
             error = matches.Count switch
             {
                 1 => "",
                 > 1 => $"Có nhiều nội dung cùng tên \"{name}\".",
-                _ when named.Count == 0 => $"Không có nội dung \"{name}\".",
+                _ when !_byName.Any(names => names.Contains(key)) => $"Không có nội dung \"{name}\".",
                 _ => $"Nội dung \"{name}\" không có cho {GenderText(gender)} nhóm tuổi {age}.",
             };
             return matches.Count == 1 ? matches[0] : null;

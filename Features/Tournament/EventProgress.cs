@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using VovinamApi.Data;
+using VovinamApi.Models;
 
 namespace VovinamApi.Services;
 
@@ -59,6 +60,16 @@ internal static class EventProgress
             .OrderBy(t => t.Ten, StringComparer.CurrentCultureIgnoreCase).Select(t => $"{t.Ten} có {t.Count} người").ToList();
         return wrong.Count == 0 ? null
             : $"Chưa thể bốc thăm: mỗi đội cần {EventRules.SizeText(e)}, nhưng {string.Join(", ", wrong)}. Hãy sửa danh sách đăng ký trước.";
+    }
+
+    // VĐV của nội dung này còn đăng ký một nội dung đối kháng khác. Chỉ gặp ở dữ liệu có từ trước khi chặn.
+    internal static async Task<List<string>> ManyFightsAsync(this ApplicationDbContext db, Guid eventId)
+    {
+        var people = await db.Registrations.Where(r => r.EventId == eventId && db.Registrations.Any(other =>
+                other.AthleteId == r.AthleteId && other.EventId != eventId
+                && db.Events.Any(e => e.Id == other.EventId && e.Loai == LoaiNoiDung.DoiKhang)))
+            .Select(r => new { r.Athlete!.HoTen, r.Athlete.Team!.Ten }).ToListAsync();
+        return [.. people.Select(p => $"{p.HoTen} ({p.Ten})").Order(StringComparer.CurrentCultureIgnoreCase)];
     }
 
     // Trả về câu báo lỗi nếu có nội dung đã bốc thăm trong danh sách.

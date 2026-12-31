@@ -65,6 +65,8 @@ public class EventsController : ControllerBase
         if (await _db.DrawnErrorAsync([id], "Không thể sửa nội dung") is string drawn) return Conflict(drawn);
 
         if (await NameTakenAsync(changed)) return Conflict(TakenMessage(changed));
+        if (ev.Loai != changed.Loai && changed.Loai == LoaiNoiDung.DoiKhang && await _db.ManyFightsAsync(id) is { Count: > 0 } many)
+            return Conflict($"Không thể chuyển thành đối kháng vì các VĐV sau đã đăng ký nội dung đối kháng khác: {string.Join(", ", many)}.");
 
         _db.Entry(ev).CurrentValues.SetValues(changed);
         await _db.SaveChangesAsync();
@@ -93,12 +95,12 @@ public class EventsController : ControllerBase
         return NoContent();
     }
 
-    // So trong C# theo đúng quy tắc của nhập Excel. Tên đầy đủ gồm cả giới tính, hình thức thi và hạng cân.
+    // So trong C# theo đúng quy tắc của nhập Excel: cùng một nội dung ghi khác tên, hoặc hai nội dung trùng tên.
     private async Task<bool> NameTakenAsync(CompetitionEvent ev)
     {
-        var key = RegistrationWorkbook.EventKey(EventNames.Full(ev));
         var sameAge = await _db.Events.AsNoTracking().Where(e => e.Id != ev.Id && e.NhomTuoi == ev.NhomTuoi).ToListAsync();
-        return sameAge.Any(other => RegistrationWorkbook.EventKey(EventNames.Full(other)) == key);
+        return sameAge.Any(other => new Func<CompetitionEvent, string>[] { EventNames.Composed, EventNames.Full }
+            .Any(name => RegistrationWorkbook.EventKey(name(other)) == RegistrationWorkbook.EventKey(name(ev))));
     }
 
     private static string TakenMessage(CompetitionEvent ev) =>

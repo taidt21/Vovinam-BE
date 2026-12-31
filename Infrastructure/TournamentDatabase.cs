@@ -93,17 +93,19 @@ internal static class TournamentDatabase
     // Mỗi phần tử nâng dữ liệu Firebird đang có lên một phiên bản. Chỉ thêm vào cuối, không sửa phần tử cũ.
     // Cột mới chưa đọc ghi được trong cùng phần tử vừa tạo nó, cần điền dữ liệu thì tách thành phần tử kế tiếp.
     // Phần tử viết bằng C# cũng chỉ dùng câu SQL, vì mô hình EF có thể đã có thêm cột của các phiên bản sau.
-    private static readonly Action<DbConnection, DbTransaction>[] Upgrades =
+    // Số nguyên là phiên bản dữ liệu lúc bắt đầu nâng cấp.
+    private static readonly Action<DbConnection, DbTransaction, int>[] Upgrades =
     [
         Sql("ALTER TABLE \"Events\" ADD \"KieuHangCan\" INTEGER DEFAULT 0 NOT NULL",
             "ALTER TABLE \"Events\" ADD \"CanTu\" INTEGER",
             "ALTER TABLE \"Events\" ADD \"SoNguoiToiThieu\" INTEGER",
             "ALTER TABLE \"Events\" ADD \"SoNguoiToiDa\" INTEGER"),
         SplitEventNames,
+        RestoreEventNames,
     ];
     private static int CurrentSchema => 1 + Upgrades.Length;
 
-    private static Action<DbConnection, DbTransaction> Sql(params string[] statements) => (connection, tx) =>
+    private static Action<DbConnection, DbTransaction, int> Sql(params string[] statements) => (connection, tx, _) =>
     {
         foreach (var statement in statements) Execute(connection, tx, statement);
     };
@@ -123,8 +125,30 @@ internal static class TournamentDatabase
         cmd.ExecuteNonQuery();
     }
 
-    // Tên nội dung cũ gộp cả giới tính, hình thức thi và hạng cân. Tách thành cột riêng.
-    private static void SplitEventNames(DbConnection connection, DbTransaction tx)
+    // Bản 3 cắt tên quyền còn tên bài rồi ghép lại lúc hiển thị. Ghi lại đúng tên mọi người đang thấy.
+    private static void RestoreEventNames(DbConnection connection, DbTransaction tx, int from)
+    {
+        // Dữ liệu cũ hơn chưa từng bị cắt tên.
+        if (from < 3) return;
+        var events = new List<CompetitionEvent>();
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = $"SELECT \"Id\", \"Ten\", \"GioiTinh\", \"HinhThucThi\" FROM \"Events\" WHERE \"Loai\" = {(int)LoaiNoiDung.Quyen}";
+            using var row = cmd.ExecuteReader();
+            while (row.Read())
+                events.Add(new CompetitionEvent
+                {
+                    Id = row.GetGuid(0), Ten = row.GetString(1), Loai = LoaiNoiDung.Quyen,
+                    GioiTinh = (GioiTinhNoiDung)row.GetInt32(2), HinhThucThi = (HinhThucThi)row.GetInt32(3)
+                });
+        }
+        foreach (var e in events)
+            Execute(connection, tx, "UPDATE \"Events\" SET \"Ten\" = @ten WHERE \"Id\" = @id", ("@ten", EventNames.Composed(e)), ("@id", e.Id));
+    }
+
+    // Tên đối kháng cũ gộp cả giới tính và hạng cân. Tách thành cột riêng.
+    private static void SplitEventNames(DbConnection connection, DbTransaction tx, int from)
     {
         var events = new List<CompetitionEvent>();
         using (var cmd = connection.CreateCommand())
@@ -182,10 +206,11 @@ internal static class TournamentDatabase
         try
         {
             var connection = db.Database.GetDbConnection();
+            var from = version;
             for (; version < CurrentSchema; version++)
             {
                 using var tx = connection.BeginTransaction();
-                Upgrades[version - 1](connection, tx);
+                Upgrades[version - 1](connection, tx, from);
                 Execute(connection, tx, $"UPDATE VOVINAM_SCHEMA SET VERSION_NO = {version + 1}");
                 tx.Commit();
             }

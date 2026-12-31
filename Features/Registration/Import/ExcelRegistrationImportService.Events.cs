@@ -10,7 +10,7 @@ public partial class ExcelRegistrationImportService
 {
     private static readonly string[] EventSheets = ["Nội dung", "Nội dung thi", "Nội dung thi đấu"];
 
-    // Thêm nội dung chưa có, cập nhật số người và thời gian của nội dung đã có, không xóa nội dung nào.
+    // Thêm nội dung chưa có, cập nhật tên, số người và thời gian của nội dung đã có, không xóa nội dung nào.
     private async Task<List<CompetitionEvent>> ImportEvents(IXLWorksheet? ws)
     {
         var events = await _db.Events.ToListAsync();
@@ -30,6 +30,11 @@ public partial class ExcelRegistrationImportService
         var known = new Dictionary<(string Name, int Age), CompetitionEvent>();
         foreach (var e in events) known.TryAdd(Key(e), e);
         var seen = new Dictionary<(string Name, int Age), int>();
+        // Tệp của bản web trước chỉ ghi tên bài nên nhiều dòng trùng tên. Các dòng đó dùng tên ghép để phân biệt.
+        var ambiguous = ws.RowsUsed().Skip(1)
+            .GroupBy(row => (EventKey(CellText(row, nameColumn)), ParseAge(CellText(row, ageColumn))),
+                row => (Plain(CellText(row, genderColumn)), formColumn is int c && Plain(CellText(row, c)) is "dongdoi" or "doi"))
+            .Where(g => g.Distinct().Count() > 1).Select(g => g.Key).ToHashSet();
 
         foreach (var row in ws.RowsUsed().Skip(1))
         {
@@ -77,7 +82,11 @@ public partial class ExcelRegistrationImportService
 
             if (errors.Count == 0) errors = EventRules.Check(e);
             var key = Key(e);
+            if (e.Loai == LoaiNoiDung.Quyen && e.Ten != "" && ambiguous.Contains((EventKey(name), e.NhomTuoi))) e.Ten = EventNames.Composed(e);
             if (errors.Count == 0 && seen.TryGetValue(key, out var first)) errors.Add($"Trùng với dòng {first}.");
+            if (errors.Count == 0 && e.Loai == LoaiNoiDung.Quyen
+                && events.Any(x => x.NhomTuoi == e.NhomTuoi && Key(x) != key && EventKey(EventNames.Full(x)) == EventKey(e.Ten)))
+                errors.Add("Nhóm tuổi này đã có nội dung khác cùng tên. Hãy ghi tên rõ hơn.");
 
             var status = ImportStatus.Error;
             var note = string.Join(" ", errors);
@@ -113,8 +122,8 @@ public partial class ExcelRegistrationImportService
         return events;
     }
 
-    // Trùng khi cùng nhóm tuổi và cùng tên đầy đủ, tức cùng loại, tên bài, hình thức, giới tính và hạng cân.
-    private static (string Name, int Age) Key(CompetitionEvent e) => (EventKey(EventNames.Full(e)), e.NhomTuoi);
+    // Trùng khi cùng nhóm tuổi, loại, tên bài, hình thức, giới tính và hạng cân, dù tên ghi dài ngắn khác nhau.
+    private static (string Name, int Age) Key(CompetitionEvent e) => (EventKey(EventNames.Composed(e)), e.NhomTuoi);
 
     private (string Status, string Note) UpdateEvent(CompetitionEvent old, CompetitionEvent file)
     {
@@ -123,6 +132,7 @@ public partial class ExcelRegistrationImportService
         {
             if (before != after) changes.Add($"{label}: {(before == "" ? "chưa đặt" : before)} → {(after == "" ? "bỏ trống" : after)}");
         }
+        Compare("Tên", old.Ten, file.Ten);
         Compare("Số người", EventRules.SizeText(old), EventRules.SizeText(file));
         Compare("Thời gian", $"{old.ThoiGianBaiGiay}", $"{file.ThoiGianBaiGiay}");
         if (changes.Count == 0) return (ImportStatus.Existing, "");
@@ -135,8 +145,8 @@ public partial class ExcelRegistrationImportService
             _result.CoTheCapNhat++;
             return (ImportStatus.Existing, NotUpdated + note);
         }
-        (old.SoNguoiToiThieu, old.SoNguoiToiDa, old.ThoiGianBaiGiay) =
-            (file.SoNguoiToiThieu, file.SoNguoiToiDa, file.ThoiGianBaiGiay);
+        (old.Ten, old.SoNguoiToiThieu, old.SoNguoiToiDa, old.ThoiGianBaiGiay) =
+            (file.Ten, file.SoNguoiToiThieu, file.SoNguoiToiDa, file.ThoiGianBaiGiay);
         _result.NoiDungCapNhat++;
         return (ImportStatus.Updated, note);
     }

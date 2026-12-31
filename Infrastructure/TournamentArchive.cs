@@ -16,7 +16,8 @@ internal static class TournamentArchive
     internal const string Format = "vovinam-giai";
     // Tăng khi tệp mới không còn đọc được bằng cách cũ. Chỉ thêm cột thì không cần tăng.
     // 2: tên nội dung chỉ còn tên bài, hạng cân dưới, trên và số người mỗi đội nằm ở cột riêng.
-    internal const int Version = 2;
+    // 3: tên quyền giữ đúng như ban tổ chức ghi, không cắt còn tên bài nữa.
+    internal const int Version = 3;
 
     private static readonly HashSet<string> ImageTypes = new(StringComparer.OrdinalIgnoreCase)
         { ".jpg", ".jpeg", ".png", ".webp", ".avif", ".svg" };
@@ -214,7 +215,11 @@ internal static class TournamentArchive
                 foreach (var row in rows)
                 {
                     var entity = ReadRow(table, columns, row, exportedAt);
-                    if (version < 2 && entity is CompetitionEvent old) EventNames.SplitOld(old);
+                    if (entity is CompetitionEvent old)
+                    {
+                        if (version < 2) EventNames.SplitOld(old);
+                        else if (version == 2 && old.Loai == LoaiNoiDung.Quyen) old.Ten = EventNames.Composed(old);
+                    }
                     db.Add(entity);
                     await db.SaveChangesAsync();
                     db.ChangeTracker.Clear();

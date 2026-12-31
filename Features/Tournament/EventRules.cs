@@ -17,7 +17,7 @@ internal static class EventRules
         }
         else
         {
-            e.Ten = EventNames.Base(e.Ten);
+            e.Ten = EventNames.Clean(e.Ten);
             e.KieuHangCan = KieuHangCan.Dung;
             e.HangCan = e.CanTu = null;
         }
@@ -44,7 +44,7 @@ internal static class EventRules
 
         if (new[] { e.HangCan, e.CanTu, e.ThoiGianBaiGiay, e.SoNguoiToiThieu, e.SoNguoiToiDa }.Any(n => n is < 0 or > 9999))
             errors.Add("Số cân, số người và thời gian phải là số dương, không quá 9999.");
-        else if (e.SoNguoiToiThieu > e.SoNguoiToiDa) errors.Add("Số người tối thiểu lớn hơn tối đa.");
+        else if (e.SoNguoiToiThieu != e.SoNguoiToiDa) errors.Add($"Số người mỗi đội phải là một số cố định, đang ghi {SizeText(e)}.");
         return errors;
     }
 
@@ -54,9 +54,16 @@ internal static class EventRules
     internal static bool IsOpen(CompetitionEvent e, GioiTinh gender, int age) =>
         IsOpen(e, gender) && (e.NhomTuoi == age || e.NhomTuoi == 0);
 
+    // Mỗi VĐV chỉ thi một nội dung đối kháng. Trả về câu báo lỗi nếu danh sách có nhiều hơn, còn không thì null.
+    internal static string? OneFightError(IEnumerable<CompetitionEvent> events)
+    {
+        var fights = events.Where(e => e.Loai == LoaiNoiDung.DoiKhang).Select(EventNames.Short).Order().ToList();
+        return fights.Count < 2 ? null : $"Mỗi VĐV chỉ được thi 1 nội dung đối kháng, đang có {string.Join(", ", fights)}.";
+    }
+
     internal static string AgeText(int age) => age == 0 ? "Nhóm tuổi hỗn hợp" : $"Nhóm tuổi {age}";
 
-    // "5 người", "4–6 người", trống khi chưa đặt.
+    // "5 người", trống khi chưa đặt. Khoảng "4–6 người" chỉ còn ở dữ liệu cũ hoặc trong câu báo lỗi.
     internal static string SizeText(CompetitionEvent e) => (e.SoNguoiToiThieu, e.SoNguoiToiDa) switch
     {
         (int min, int max) => min == max ? $"{min} người" : $"{min}–{max} người",

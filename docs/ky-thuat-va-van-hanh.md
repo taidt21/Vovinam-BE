@@ -34,9 +34,11 @@ Mỗi thư mục trong `Features` tập hợp controller, kiểu dữ liệu tra
 
 ## Nội dung thi và tệp Excel từ web
 
-- Bảng `Events` lưu riêng tên bài, hình thức thi, giới tính, nhóm tuổi, hạng cân và số người một đội. `EventNames` ghép tên đầy đủ (`tenDayDu`) và tên ngắn (`tenNgan`), `EventRules` kiểm tra nội dung hợp lệ. Cách ghép tên phải giống `tournament-events.php` trong theme WordPress, vì tệp Excel nhận ra nội dung theo tên này.
+- Bảng `Events` lưu riêng tên bài, hình thức thi, giới tính, nhóm tuổi, hạng cân và số người một đội. Tên quyền giữ đúng như ban tổ chức ghi. Đối kháng thì `EventNames` ghép tên đầy đủ (`tenDayDu`) và tên ngắn (`tenNgan`) từ giới tính, hạng cân. `EventRules` kiểm tra nội dung hợp lệ. Cách ghép tên phải giống `tournament-events.php` trong theme WordPress, vì tệp Excel nhận ra nội dung theo tên này.
 - Trang quản trị web xuất một tệp có bốn sheet: `Nội dung`, `Đơn vị`, `VĐV` và `Trưởng đoàn - HLV`. Máy chủ tìm sheet và cột theo tên. Muốn đổi tên cột thì sửa cả `tournament-export.php` trong theme và `ExcelRegistrationImportService`. Chỉ có một chỗ nhập là trang Đoàn & vận động viên, nên không phải tạo nội dung thi trước. Thiếu sheet nào thì phần đó giữ nguyên.
-- Dữ liệu đã có được nhận ra như sau: nội dung theo nhóm tuổi và tên đầy đủ, đơn vị theo tên, VĐV theo đơn vị, họ tên và năm sinh, cán bộ theo đơn vị, họ tên và vai trò.
+- Dữ liệu đã có được nhận ra như sau: nội dung theo nhóm tuổi, loại, tên bài, hình thức thi, giới tính và hạng cân (tên ghi dài ngắn khác nhau vẫn là một), đơn vị theo tên, VĐV theo đơn vị, họ tên và năm sinh, cán bộ theo đơn vị, họ tên và vai trò.
+- Số người mỗi đội là một số cố định. Form chỉ có một ô, hai cột tối thiểu và tối đa trong tệp Excel phải ghi cùng một số.
+- Mỗi VĐV chỉ được đăng ký một nội dung đối kháng. Web, form VĐV và nhập Excel đều chặn. Dữ liệu cũ còn hai hạng cân thì máy chủ không cho bốc thăm cho tới khi bỏ bớt.
 - Lần nhập nào cũng chạy thử trước. Xem trước dừng ở bước đó. Khi nhập thật, máy chủ tải ảnh xong mới khóa ghi và lưu tất cả trong một giao dịch. Dòng lỗi bị bỏ qua, các dòng khác vẫn lưu.
 - Không chọn "Sửa cả dữ liệu đã có theo file" thì chỉ thêm mục mới và ảnh còn thiếu. Ô trống luôn có nghĩa là giữ nguyên, muốn bỏ thời gian hoặc số người thì ghi 0. Nội dung đã bốc thăm không đổi được danh sách. Mục có trong phần mềm mà thiếu trong tệp chỉ được liệt kê, không bị xóa.
 - Tên tệp ảnh tải về bắt đầu bằng mã của địa chỉ gốc, nên lần nhập sau chỉ tải ảnh mới hoặc ảnh đã đổi. Mất mạng thì vẫn nhập được, máy chủ báo các ảnh còn thiếu. Có mạng thì nhập lại chính tệp đó để lấy nốt.
